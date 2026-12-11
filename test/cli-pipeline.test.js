@@ -68,6 +68,20 @@ describe('openspec_cli pipeline', () => {
       expect(exec.records[0].argv).toEqual(['archive', 'my-change'])
     })
 
+    it('Read-only command returns stdout and exit code: JSON stdout is returned parsed as data', async () => {
+      const { run } = setup({ response: { stdout: LIST(['a']), stderr: '', exitCode: 0 } })
+      expect(await run({ command: 'list --json' })).toEqual({
+        data: JSON.parse(LIST(['a'])),
+        stderr: '',
+        exitCode: 0,
+      })
+    })
+
+    it('Non-JSON stdout is returned as text', async () => {
+      const { run } = setup({ response: { stdout: 'plain text', stderr: 'w', exitCode: 0 } })
+      expect(await run({ command: 'show x' })).toEqual({ stdout: 'plain text', stderr: 'w', exitCode: 0 })
+    })
+
     it('Non-zero exit from CLI is a normal return', async () => {
       const { run } = setup({ response: { stdout: 'o', stderr: 'e', exitCode: 2 } })
       expect(await run({ command: 'validate x' })).toEqual({ stdout: 'o', stderr: 'e', exitCode: 2 })
@@ -154,8 +168,8 @@ describe('openspec_cli pipeline', () => {
     it('Cache is refreshed after new change creation', async () => {
       const { exec, run, cacheByDir } = setup({ response })
       await run({ command: 'new change a' })
-      expect(exec.calls).toEqual(['openspec new change a', 'openspec list --json'])
-      expect(cacheByDir.get('/project').changes).toEqual([{ name: 'a', done: 0, total: 1 }])
+      expect(exec.calls.slice(0, 2)).toEqual(['openspec new change a', 'openspec list --json'])
+      expect(cacheByDir.get('/project').changes.map((c) => c.name)).toEqual(['a'])
     })
 
     it('Cache is refreshed after a failed or timed-out mutating command', async () => {

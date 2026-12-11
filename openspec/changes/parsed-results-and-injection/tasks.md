@@ -1,0 +1,5 @@
+- [x] 1. Return `data` instead of `stdout` for JSON output in `executeOpenspecCli` (Read-only command returns stdout and exit code; Non-JSON stdout is returned as text)
+- [x] 2. Derive next step per change in `populateCache` (Next step is derived per change)
+- [x] 3. Render single-line notice and next-step lines in `composeSystemParts` (Injection includes static tools notice; Injection includes active changes summary)
+- [x] 4. Background-refresh stale entries from `openspec_status` and `openspec_instructions` (Stale entry is refreshed in the background)
+- [x] 5. Update `README.md` for the new result shape and injection
