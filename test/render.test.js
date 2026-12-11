@@ -1,4 +1,4 @@
-// spec: openspec/changes/write-artifact-tools/specs/artifact-writing/spec.md
+// spec: openspec/specs/artifact-writing/spec.md
 // Scenarios: Proposal rendered, Delta spec rendered, Requirement without SHALL or MUST rejected,
 // Short purpose rejected, Design rendered, Tasks numbered, Tick tasks, Already done is a no-op,
 // Unknown number rejects the call, Untick

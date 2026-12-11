@@ -1,4 +1,4 @@
-// spec: openspec/changes/write-artifact-tools/specs/artifact-writing/spec.md
+// spec: openspec/specs/artifact-writing/spec.md
 // The V1 argument shapes are derived from TOOL_SCHEMAS (one source for both runtimes).
 
 import { tool } from '@opencode-ai/plugin'
