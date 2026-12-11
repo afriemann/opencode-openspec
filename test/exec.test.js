@@ -1,5 +1,5 @@
 // test/exec.test.js
-// spec: openspec/changes/full-cli-support/specs/tools/spec.md
+// spec: openspec/specs/tools/spec.md
 // Real child processes: the timeout/kill contract cannot be shown with fakes.
 
 import { createExec } from '../src/lib/exec.js'

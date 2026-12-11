@@ -1,8 +1,8 @@
 // test/plugin.test.js
 // Integration tests for the plugin factory, tools, cache, and transform hook.
-// spec: openspec/changes/initial-plugin/specs/plugin/spec.md
-// spec: openspec/changes/initial-plugin/specs/tools/spec.md
-// spec: openspec/changes/initial-plugin/specs/system-prompt/spec.md
+// spec: openspec/specs/plugin/spec.md
+// spec: openspec/specs/tools/spec.md
+// spec: openspec/specs/system-prompt/spec.md
 
 import { jest } from '@jest/globals'
 import OpenSpecPlugin from '../src/plugin.v1.js'
@@ -586,8 +586,7 @@ describe('error handling', () => {
 
 // ---------------------------------------------------------------------------
 // Module export surface
-// spec: openspec/changes/fix-v2-loader-named-export-crash/specs/plugin/spec.md
-// spec: openspec/changes/v2-plugin-migration/specs/plugin/spec.md
+// spec: openspec/specs/plugin/spec.md
 // Scenario: Module exports nothing but default (applies to both entrypoints)
 // ---------------------------------------------------------------------------
 
