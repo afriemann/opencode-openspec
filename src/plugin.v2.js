@@ -26,6 +26,7 @@ import {
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { createExec } from './lib/exec.js'
+import { readWithin } from './lib/fs.js'
 import { permissionUnavailable } from './lib/permissions.js'
 import { join } from 'node:path'
 
@@ -98,7 +99,7 @@ export default {
    *   session: { hook(name: string, cb: Function): Promise<{dispose(): Promise<void>}> },
    * }} ctx
    */
-  async setup(ctx, { exec = createExec(), readSkillFile = readFileSync } = {}) {
+  async setup(ctx, { exec = createExec(), readSkillFile = readFileSync, readFile = readWithin } = {}) {
     const log = makeLog()
 
     /** @type {Map<string, object>} */
@@ -107,7 +108,7 @@ export default {
     const sessionDirs = new Map()
 
     const caps = {
-      exec, log, confirm: null, cacheByDir, runtime: 'v2',
+      exec, log, confirm: null, cacheByDir, readFile, runtime: 'v2',
       authorize: (intent, callingContext) => authorizeMutation(ctx, intent, callingContext),
     }
 

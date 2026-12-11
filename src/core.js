@@ -19,14 +19,13 @@ export { isDestructive }
  */
 export const V2_TOOL_OPTIONS = Object.freeze({ codemode: false })
 
-const CANONICAL_ORDER = ['proposal', 'design', 'specs', 'tasks']
-
 const TOOLS_NOTICE =
   'This project uses OpenSpec: use the `openspec_cli`, `openspec_status` and `openspec_instructions` tools (see their descriptions) instead of the `openspec` CLI.'
 
 const MAX_SUMMARISED_CHANGES = 5
 const NEXT_STEP_TIMEOUT_MS = 5000
 const STALE_AFTER_MS = 30000
+const MAX_DEPENDENCY_CHARS = 20000
 
 export const DEFAULT_TIMEOUT_MS = 120000
 export const MIN_TIMEOUT_MS = 1000
@@ -87,12 +86,14 @@ export function runOpenspec(exec, cwd, argv, timeoutMs = INTERNAL_TIMEOUT_MS) {
 
 /**
  * Runs an openspec command and returns its parsed JSON stdout, or undefined
- * on any failure (spawn error, non-zero exit, timeout, non-JSON output).
+ * on any failure (spawn error, timeout, non-JSON output, and a non-zero exit
+ * unless `anyExit`: `validate` exits 1 for an invalid change and still prints
+ * its report).
  */
-async function runJson(exec, dir, argv, timeoutMs) {
+async function runJson(exec, dir, argv, timeoutMs, { anyExit = false } = {}) {
   try {
     const proc = await runOpenspec(exec, dir, argv, timeoutMs)
-    if (proc.timedOut || proc.exitCode !== 0) return undefined
+    if (proc.timedOut || (!anyExit && proc.exitCode !== 0)) return undefined
     return JSON.parse(proc.stdout)
   } catch {
     return undefined
@@ -354,6 +355,14 @@ export async function executeOpenspecCli(args, resolveCtx, caps) {
   }
 }
 
+const failure = (result) => ({ error: result.stderr || result.stdout, exitCode: result.exitCode })
+
+/** The directory for a glob output path (`specs/**\/*.md` -> `specs`), else the path itself. */
+const outputDir = (path) => path.replace(/[\\/][^\\/]*\*.*$/, '')
+
+const artifactOutputPath = (status, artifact) =>
+  outputDir(status.artifactPaths?.[artifact.id]?.resolvedOutputPath ?? `${status.changeRoot}/${artifact.outputPath}`)
+
 /**
  * @param {{ change: string, workdir?: string }} args
  * @param {ResolveCtx} resolveCtx
@@ -364,27 +373,71 @@ export async function executeOpenspecStatus(args, resolveCtx, caps) {
   const workdir = resolveWorkdir(args, resolveCtx)
   refreshIfStale(caps, workdir)
   try {
-    const result = await runOpenspec(caps.exec, workdir, ['status', '--change', args.change, '--json'])
+    const [result, apply, report] = await Promise.all([
+      runOpenspec(caps.exec, workdir, ['status', '--change', args.change, '--json']),
+      runJson(caps.exec, workdir, ['instructions', 'apply', '--change', args.change, '--json'], INTERNAL_TIMEOUT_MS),
+      runJson(caps.exec, workdir, ['validate', args.change, '--type', 'change', '--json'], INTERNAL_TIMEOUT_MS, { anyExit: true }),
+    ])
     if (result.timedOut) return JSON.stringify(timeoutResult(result, INTERNAL_TIMEOUT_MS))
-    if (result.exitCode !== 0) {
-      return JSON.stringify({ error: result.stderr || result.stdout, exitCode: result.exitCode })
-    }
+    if (result.exitCode !== 0) return JSON.stringify(failure(result))
     let raw
     try {
       raw = JSON.parse(result.stdout)
     } catch (err) {
       return JSON.stringify({ error: `Failed to parse openspec output: ${err?.message}`, exitCode: null })
     }
-    const artifactMap = new Map((raw.artifacts ?? []).map(a => [a.id, a]))
-    const order = CANONICAL_ORDER.map(id => ({
-      artifact: id,
-      status: artifactMap.get(id)?.status ?? 'unknown',
-    }))
-    return JSON.stringify({ isPlanningComplete: raw.isPlanningComplete ?? false, order, raw })
+    const item = report?.items?.[0]
+    return JSON.stringify({
+      change: raw.changeName ?? args.change,
+      schema: raw.schemaName,
+      isPlanningComplete: raw.isPlanningComplete ?? false,
+      artifacts: (raw.artifacts ?? []).map(a => ({
+        id: a.id,
+        status: a.status,
+        requires: a.requires ?? [],
+        missingDeps: a.missingDeps ?? [],
+        outputPath: artifactOutputPath(raw, a),
+      })),
+      applyRequires: raw.applyRequires ?? [],
+      nextSteps: raw.nextSteps ?? [],
+      apply: apply ? { state: apply.state, progress: apply.progress, tasks: apply.tasks ?? [] } : null,
+      validation: item
+        ? { valid: item.valid, issues: (item.issues ?? []).map(i => ({ level: i.level, path: i.path, message: i.message })) }
+        : null,
+    })
   } catch (err) {
     caps.log('error', 'openspec_status failed', err)
     return JSON.stringify({ error: err?.message ?? String(err), exitCode: null })
   }
+}
+
+/**
+ * Text of a dependency's existing files; a dependency that is a glob (several
+ * files) marks each with its path relative to the change directory. Only
+ * files inside the change directory are read (`caps.readFile` also resolves
+ * symlinks), reading stops once the cap is passed, and an unreadable file
+ * contributes nothing.
+ */
+async function readDependency(caps, changeDir, files, marked) {
+  const parts = []
+  let length = 0
+  for (const file of files) {
+    if (length > MAX_DEPENDENCY_CHARS) break
+    const relative = file.startsWith(changeDir) ? file.slice(changeDir.length) : ''
+    if (!/^[\\/]/.test(relative) || relative.split(/[\\/]/).includes('..')) continue
+    try {
+      const text = await caps.readFile(changeDir, file, MAX_DEPENDENCY_CHARS * 4 + 4)
+      const part = marked ? `<!-- file: ${relative.slice(1)} -->\n${text}` : text
+      parts.push(part)
+      length += part.length
+    } catch {
+      // a file that cannot be read is left out
+    }
+  }
+  const content = parts.join('\n')
+  return content.length > MAX_DEPENDENCY_CHARS
+    ? { content: content.slice(0, MAX_DEPENDENCY_CHARS), truncated: true }
+    : { content, truncated: false }
 }
 
 /**
@@ -394,24 +447,45 @@ export async function executeOpenspecStatus(args, resolveCtx, caps) {
  * @returns {Promise<string>} JSON-stringified result
  */
 export async function executeOpenspecInstructions(args, resolveCtx, caps) {
+  if (args.artifact === 'apply') {
+    return JSON.stringify({
+      error: '`apply` is not an artifact: task progress is in the `apply` field of openspec_status',
+      reason: 'unsupported-artifact',
+      exitCode: null,
+    })
+  }
   const workdir = resolveWorkdir(args, resolveCtx)
   refreshIfStale(caps, workdir)
   try {
-    const result = await runOpenspec(caps.exec, workdir, ['instructions', args.artifact, '--change', args.change, '--json'])
+    const [result, status] = await Promise.all([
+      runOpenspec(caps.exec, workdir, ['instructions', args.artifact, '--change', args.change, '--json']),
+      runJson(caps.exec, workdir, ['status', '--change', args.change, '--json'], INTERNAL_TIMEOUT_MS),
+    ])
     if (result.timedOut) return JSON.stringify(timeoutResult(result, INTERNAL_TIMEOUT_MS))
-    if (result.exitCode !== 0) {
-      return JSON.stringify({ error: result.stderr || result.stdout, exitCode: result.exitCode })
-    }
+    if (result.exitCode !== 0) return JSON.stringify(failure(result))
     let raw
     try {
       raw = JSON.parse(result.stdout)
     } catch (err) {
       return JSON.stringify({ error: `Failed to parse openspec output: ${err?.message}`, exitCode: null })
     }
+    const dependencies = await Promise.all(
+      (raw.dependencies ?? []).map(async d => ({
+        id: d.id,
+        path: d.path,
+        ...(await readDependency(caps, raw.changeDir, status?.artifactPaths?.[d.id]?.existingOutputPaths ?? [], d.path?.includes('*') ?? false)),
+      })),
+    )
     return JSON.stringify({
+      change: raw.changeName ?? args.change,
+      artifact: raw.artifactId ?? args.artifact,
+      schema: raw.schemaName,
       template: raw.template ?? '',
       instruction: raw.instruction ?? '',
-      resolvedOutputPath: raw.resolvedOutputPath ?? '',
+      outputPath: outputDir(raw.resolvedOutputPath ?? ''),
+      existingOutputPaths: raw.existingOutputPaths ?? [],
+      unlocks: raw.unlocks ?? [],
+      dependencies,
     })
   } catch (err) {
     caps.log('error', 'openspec_instructions failed', err)
@@ -457,8 +531,7 @@ export const TOOL_SCHEMAS = {
     properties: {
       artifact: {
         type: 'string',
-        enum: ['proposal', 'design', 'specs', 'tasks'],
-        description: 'Which artifact to get instructions for',
+        description: 'Artifact id of the change\'s schema (e.g. "proposal", "specs", "design", "tasks")',
       },
       change: { type: 'string', description: 'The change name' },
       workdir: { type: 'string', description: 'Working directory for openspec' },
@@ -484,12 +557,15 @@ export const TOOL_DESCRIPTIONS = {
     'Missing permission.assert or session identity refuses mutations with reason "permission-unavailable". ' +
     'V2 requires separate option/value tokens; --flag=value, -- terminators and short-flag bundles are refused.',
   openspec_status:
-    'Get structured artifact status for a change. Returns { isPlanningComplete, order, raw } ' +
-    'where order is an array of { artifact, status } in the canonical authoring sequence: ' +
-    'proposal → design → specs → tasks. Use isPlanningComplete to determine if the planning ' +
-    'phase is complete before starting implementation.',
+    'Get the status of a change in one call. Returns { change, schema, isPlanningComplete, ' +
+    'artifacts: [{ id, status (ready|blocked|done), requires, missingDeps, outputPath }], applyRequires, ' +
+    'nextSteps, apply: { state, progress: { total, complete, remaining }, tasks: [{ id, description, done }] } | null, ' +
+    'validation: { valid, issues: [{ level, path, message }] } | null }. Artifacts follow the change\'s schema; ' +
+    'outputPath is absolute (the specs/ directory for specs). Read-only.',
   openspec_instructions:
-    'Get the template, authoring guidance, and resolved output path for a specific artifact. ' +
-    'Returns { template, instruction, resolvedOutputPath }. Write the artifact content to ' +
-    'resolvedOutputPath when done.',
+    'Get authoring guidance for one artifact of the change\'s schema. Returns { change, artifact, schema, ' +
+    'template, instruction, outputPath, existingOutputPaths, unlocks, dependencies: [{ id, path, content, ' +
+    'truncated }] }. outputPath is the absolute path to write (the specs/ directory for specs: write ' +
+    'specs/<capability>/spec.md inside it); dependencies carry the text of the artifacts this one builds on ' +
+    '(capped at 20000 characters each). For task progress use openspec_status.',
 }

@@ -12,9 +12,9 @@ OpenSpec organises each change as version-controlled artifacts in `openspec/chan
 ## Tool Use
 
 Perform every `openspec` operation through the plugin tools, in this order of preference:
-- `openspec_status` for change status: returns `isPlanningComplete`, `order` (always proposal → design → specs → tasks), and `raw` (full CLI JSON: per-artifact `requires` and `status`, plus `applyRequires`).
-- `openspec_instructions` for artifact guidance: accepts only `proposal`, `design`, `specs`, `tasks`; returns `template`, `instruction`, `resolvedOutputPath`.
-- `openspec_cli` for everything else, including `instructions apply` and `instructions archive`, which have no dedicated tool. Pass the command without the `openspec` prefix, with separate option and value tokens (`--change "<name>"`, not `--change=<name>`).
+- `openspec_status` for change status in one call: returns `isPlanningComplete`, `artifacts` (schema order; each `id`, `status` ready|blocked|done, `requires`, `missingDeps`, absolute `outputPath`), `applyRequires`, `nextSteps`, `apply` (task `progress` and `tasks`, or `null`) and `validation` (`valid`, `issues`, or `null`).
+- `openspec_instructions` for artifact guidance: accepts any artifact id of the change's schema except `apply` (`unsupported-artifact`); returns `template`, `instruction`, absolute `outputPath`, `existingOutputPaths`, `unlocks` and `dependencies` (`id`, `path`, `content`, `truncated`: the text of the artifacts this one builds on, capped at 20000 characters each).
+- `openspec_cli` for everything else, including `instructions archive`, which has no dedicated tool; it returns `data` when stdout is JSON, else `stdout`, plus `stderr` and `exitCode`. Pass the command without the `openspec` prefix, with separate option and value tokens (`--change "<name>"`, not `--change=<name>`).
 
 Fall back to raw `openspec` via a shell only when these tools are absent from your toolset. A refusal (`unaudited-command`, `permission-unavailable`, a blocked verb) or a permission denial is not absence: report it to the user and never retry the command through a shell. With a worktree active, `workdir` is not required.
 
@@ -38,12 +38,13 @@ If `openspec/specs/<domain>/` is absent, do not create the delta change yet:
 **Worktree:** if implementation will use a git worktree, create or switch to it before `new change`; artifacts created in the main tree are invisible from a worktree.
 
 1. `openspec_cli` `new change "<name>"` scaffolds the change directory.
-2. `openspec_status` with `change`: read `raw.artifacts`. Each artifact reports `status` and `requires`; write an artifact only when its `requires` are done. `order` is a display order, not a dependency: in the default schema, design and specs both require only the proposal, and tasks requires both. `applyRequires` lists the artifacts needed before implementation; confirm `isPlanningComplete` is `true` first.
+2. `openspec_status` with `change`: read `artifacts`. Write an artifact only when its `status` is `ready` (its `requires` are done; `missingDeps` names what blocks it). Artifact order is display order, not dependency: in the default schema, design and specs both require only the proposal, and tasks requires both. `applyRequires` lists the artifacts needed before implementation; confirm `isPlanningComplete` is `true` first.
 3. For each artifact, `openspec_instructions` with `artifact` and `change`; act on:
    - `template`: markdown starter; use it as the opening structure
    - `instruction`: authoring guidance; apply it, do NOT copy it into the file
-   - `resolvedOutputPath`: absolute path to write the finished file to
-4. `openspec_cli` `validate <name>` checks structural completeness.
+   - `dependencies[].content`: the artifacts this one builds on; use it instead of re-reading them
+   - `outputPath`: absolute path to write the finished file to; for `specs` it is the `specs/` directory, so write `specs/<capability>/spec.md` inside it
+4. `openspec_status` `validation` reports structural completeness (`openspec_cli` `validate <name>` for the full report).
 
 A change that alters no application behaviour (refactor, tooling, configuration, tests, documentation) has no delta specs: set `skip_specs: true` in its `.openspec.yaml` (alongside its `schema:` line), since `openspec validate` rejects a change with zero deltas otherwise.
 
@@ -71,7 +72,7 @@ Artifact roles: `proposal.md` records why and what; `design.md` records technica
 
 ## Apply, Sync, Verify, Archive
 
-**Apply:** call `openspec_cli` with `instructions apply --change "<name>" --json` for enriched guidance (`openspec_instructions` does not accept `apply`), then implement against `tasks.md`. Mark each task `[x]` in `tasks.md` once completed and verified; `openspec archive` reads those checkboxes and warns on any unchecked item.
+**Apply:** read `apply` from `openspec_status` for task progress (`openspec_instructions` does not accept `apply`), then implement against `tasks.md`. Mark each task `[x]` in `tasks.md` once completed and verified; `openspec archive` reads those checkboxes and warns on any unchecked item.
 
 **Sync:** update delta specs immediately, before continuing implementation, when (1) the scope or format changes mid-implementation, (2) implementation reveals a spec gap, or (3) an implementation decision diverges from the spec. The spec is the source of truth. Before archive, confirm the delta matches what was built.
 
@@ -95,9 +96,8 @@ Artifact roles: `proposal.md` records why and what; `design.md` records technica
 | `openspec_cli` | `list` | On session resume, to find in-progress changes |
 | `openspec_cli` | `show <name>` | Inspect a change's current state |
 | `openspec_cli` | `new change "<name>"` | To scaffold a change |
-| `openspec_status` | `change` | After `new change`, for artifact status, prerequisites and paths |
-| `openspec_instructions` | `artifact`, `change` | Per artifact, for template + constraints |
-| `openspec_cli` | `instructions apply --change "<name>" --json` | During implementation, for task-apply guidance |
+| `openspec_status` | `change` | After `new change` and during implementation, for artifact status, paths, task progress and validation |
+| `openspec_instructions` | `artifact`, `change` | Per artifact, for template, constraints and dependency content |
 | `openspec_cli` | `instructions archive --change "<name>" --json` | Before archiving, for archive guidance |
 | `openspec_cli` | `validate <name>` | After artifact creation |
 | `openspec_cli` | `archive <name> --yes` | After implementation and verification; add `--skip-specs` for a change with no delta specs |
