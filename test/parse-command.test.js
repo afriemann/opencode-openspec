@@ -1,5 +1,5 @@
 // test/parse-command.test.js
-// spec: openspec/changes/full-cli-support/specs/tools/spec.md
+// spec: openspec/specs/tools/spec.md
 
 import { parseCommand, classifyCommand, isDestructive } from '../src/lib/helpers.js'
 

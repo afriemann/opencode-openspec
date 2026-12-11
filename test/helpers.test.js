@@ -1,6 +1,6 @@
 // test/helpers.test.js
-// spec: openspec/changes/initial-plugin/specs/plugin/spec.md
-// spec: openspec/changes/initial-plugin/specs/tools/spec.md
+// spec: openspec/specs/plugin/spec.md
+// spec: openspec/specs/tools/spec.md
 
 import { jest } from '@jest/globals'
 import { isDestructive, logError } from '../src/lib/helpers.js'
