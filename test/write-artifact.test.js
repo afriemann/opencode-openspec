@@ -1,4 +1,4 @@
-// spec: openspec/changes/write-artifact-tools/specs/artifact-writing/spec.md
+// spec: openspec/specs/artifact-writing/spec.md
 // Scenarios of the requirements on write results, schema support, overwrite, confinement,
 // authorization, and the five tools' rendering and task ticking.
 

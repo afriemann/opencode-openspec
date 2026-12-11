@@ -54,8 +54,9 @@ This ensures the hook completes with negligible latency and does not block the L
 
 When the injection cache contains a `{ present: true }` entry for the calling session's project
 directory, the system-prompt injection hook SHALL add two pieces of content to the system
-prompt: (1) a single-line static notice naming the three tools (`openspec_cli`, `openspec_status`,
-`openspec_instructions`) and directing the agent to use them instead of raw CLI commands; and
+prompt: (1) a single-line static notice naming the plugin's tools (`openspec_cli`, `openspec_status`,
+`openspec_instructions`, `openspec_write_proposal`, `openspec_write_spec`, `openspec_write_design`,
+`openspec_write_tasks`, `openspec_complete_tasks`) and directing the agent to use them instead of raw CLI commands; and
 (2) a one-line summary of each of the first 5 active changes in the cached list showing its name,
 task-completion counts, and next step when known, followed by a line giving the number of
 changes omitted when more than 5 exist.
@@ -63,7 +64,7 @@ changes omitted when more than 5 exist.
 #### Scenario: Injection includes static tools notice
 
 - **WHEN** openspec is present in the project and the cache has been populated
-- **THEN** the transform hook adds a single line containing the names of the three tools to the system prompt
+- **THEN** the transform hook adds a single line containing the names of all eight tools to the system prompt
 
 #### Scenario: Injection includes active changes summary
 

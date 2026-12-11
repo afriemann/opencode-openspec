@@ -1,4 +1,4 @@
-// spec: openspec/changes/write-artifact-tools/specs/artifact-writing/spec.md
+// spec: openspec/specs/artifact-writing/spec.md
 // Authors a whole change with the write tools against the real OpenSpec CLI, so the
 // rendered markup cannot drift from what `openspec validate` accepts. Skipped
 // when the CLI is not installed.

@@ -114,7 +114,7 @@ rejections SHALL NOT trigger an invocation-related refresh.
 
 ### Requirement: Tools resolve workdir from context when not explicitly provided
 
-All three tools SHALL determine the working directory when `workdir` is not provided as an
+Every tool SHALL determine the working directory when `workdir` is not provided as an
 argument using, in order: (1) `args.workdir` if provided and non-empty; (2) the directory
 associated with the calling session, however the runtime makes that association available; (3)
 a runtime-wide default directory. The resolved workdir is passed to the openspec CLI, which

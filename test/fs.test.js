@@ -1,6 +1,6 @@
 // spec: openspec/specs/tools/spec.md
 // Scenario: Dependency content is capped (bounded, contained read)
-// spec: openspec/changes/write-artifact-tools/specs/artifact-writing/spec.md
+// spec: openspec/specs/artifact-writing/spec.md
 // Scenarios: Symlink escape refused, Non-regular target refused, Existing file refused, Overwrite replaces
 
 import { execFileSync } from 'node:child_process'
