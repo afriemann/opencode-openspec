@@ -4,7 +4,7 @@ An [opencode](https://github.com/anomalyco/opencode) plugin that wraps the [Open
 
 ## Why
 
-Agents using OpenSpec must memorise exact CLI flag syntax, manually parse JSON output, and make multiple round-trips (e.g. call `openspec instructions` → extract `resolvedOutputPath` → write the file). This plugin removes that friction.
+Agents using OpenSpec must memorise exact CLI flag syntax, manually parse JSON output, and make multiple round-trips (e.g. call `openspec instructions` → extract the output path → write the file). This plugin removes that friction.
 
 ## Tools
 
@@ -111,36 +111,47 @@ Missing/non-callable `permission.assert` or invalid calling session identity ret
 
 ### `openspec_status`
 
-Structured wrapper for `openspec status --change <name> --json`. Returns:
+Everything about a change in one call (runs `status`, `instructions apply` and `validate` in parallel). Artifacts follow the change's schema, in the CLI's order:
 
 ```json
 {
-  "isPlanningComplete": true,
-  "order": [
-    { "artifact": "proposal", "status": "complete" },
-    { "artifact": "design",   "status": "complete" },
-    { "artifact": "specs",    "status": "complete" },
-    { "artifact": "tasks",    "status": "complete" }
+  "change": "my-change",
+  "schema": "spec-driven",
+  "isPlanningComplete": false,
+  "artifacts": [
+    { "id": "proposal", "status": "done", "requires": [], "missingDeps": [], "outputPath": "/path/to/openspec/changes/my-change/proposal.md" },
+    { "id": "specs", "status": "ready", "requires": ["proposal"], "missingDeps": [], "outputPath": "/path/to/openspec/changes/my-change/specs" }
   ],
-  "raw": { ... }
+  "applyRequires": ["tasks"],
+  "nextSteps": ["Run openspec instructions specs --change \"my-change\" --json before writing that artifact."],
+  "apply": { "state": "blocked", "progress": { "total": 0, "complete": 0, "remaining": 0 }, "tasks": [] },
+  "validation": { "valid": false, "issues": [{ "level": "ERROR", "path": "file", "message": "..." }] }
 }
 ```
 
-`order` always follows the canonical authoring sequence (proposal → design → specs → tasks), regardless of how the CLI's internal dependency graph is ordered. Use `isPlanningComplete` to determine whether to begin implementation; ignore the legacy `isComplete` field in `raw`.
+`status` is `ready`, `blocked` or `done`; write an artifact only when its `requires` are done. `apply` and `validation` are `null` when their CLI call fails. The legacy `isComplete` field is not surfaced.
 
 ### `openspec_instructions`
 
-Structured wrapper for `openspec instructions <artifact> --change <name> --json`. Returns exactly the three fields an agent needs to write an artifact:
+Structured wrapper for `openspec instructions <artifact> --change <name> --json`. `artifact` is any artifact id of the change's schema (not `apply`; use `openspec_status` for task progress):
 
 ```json
 {
-  "template": "## Why\n\n...",
-  "instruction": "Create the proposal document that establishes WHY ...",
-  "resolvedOutputPath": "/path/to/openspec/changes/my-change/proposal.md"
+  "change": "my-change",
+  "artifact": "tasks",
+  "schema": "spec-driven",
+  "template": "## 1. ...",
+  "instruction": "Create the task list ...",
+  "outputPath": "/path/to/openspec/changes/my-change/tasks.md",
+  "existingOutputPaths": [],
+  "unlocks": [],
+  "dependencies": [
+    { "id": "specs", "path": "specs/**/*.md", "content": "<!-- file: specs/tools/spec.md -->\n...", "truncated": false }
+  ]
 }
 ```
 
-Write the artifact content to `resolvedOutputPath`.
+Write the artifact to `outputPath`; for `specs` it is the `specs/` directory (write `specs/<capability>/spec.md` inside it). `dependencies` carry the text of the artifacts this one builds on, capped at 20,000 characters each (`truncated: true` when cut).
 
 ## System-prompt injection
 

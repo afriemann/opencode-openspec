@@ -18,6 +18,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { logError } from './lib/helpers.js'
 import { createExec } from './lib/exec.js'
+import { readWithin } from './lib/fs.js'
 import {
   handleSessionCreated,
   composeSystemParts,
@@ -34,7 +35,7 @@ import {
  * @param {{ client: object, directory: string }} input
  * @returns {Promise<object>} Hooks
  */
-async function OpenSpecPlugin({ client, directory, existsSync: _existsSync = existsSync, exec = createExec() }) {
+async function OpenSpecPlugin({ client, directory, existsSync: _existsSync = existsSync, exec = createExec(), readFile = readWithin }) {
   /** @type {Map<string, {present:boolean, changes:Array<{name:string,done:number,total:number}>, at:number}>} */
   const cacheByDir = new Map()
 
@@ -77,22 +78,20 @@ async function OpenSpecPlugin({ client, directory, existsSync: _existsSync = exi
     },
     async execute(args, context) {
       const resolveCtx = { defaultDir: context.worktree ?? context.directory }
-      return executeOpenspecStatus(args, resolveCtx, { exec, log, confirm: null, cacheByDir })
+      return executeOpenspecStatus(args, resolveCtx, { exec, log, confirm: null, cacheByDir, readFile })
     },
   })
 
   const openspecInstructions = tool({
     description: TOOL_DESCRIPTIONS.openspec_instructions,
     args: {
-      artifact: tool.schema.enum(TOOL_SCHEMAS.openspec_instructions.properties.artifact.enum).describe(
-        TOOL_SCHEMAS.openspec_instructions.properties.artifact.description,
-      ),
+      artifact: tool.schema.string().describe(TOOL_SCHEMAS.openspec_instructions.properties.artifact.description),
       change: tool.schema.string().describe(TOOL_SCHEMAS.openspec_instructions.properties.change.description),
       workdir: tool.schema.string().optional().describe(TOOL_SCHEMAS.openspec_instructions.properties.workdir.description),
     },
     async execute(args, context) {
       const resolveCtx = { defaultDir: context.worktree ?? context.directory }
-      return executeOpenspecInstructions(args, resolveCtx, { exec, log, confirm: null, cacheByDir })
+      return executeOpenspecInstructions(args, resolveCtx, { exec, log, confirm: null, cacheByDir, readFile })
     },
   })
 

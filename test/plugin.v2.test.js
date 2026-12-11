@@ -609,7 +609,7 @@ describe('plugin.v2 native permissions', () => {
       const result = JSON.parse((await ctx._fakeEditor.get(name).execute(args, toolContext)).content)
       expect(result).not.toHaveProperty('cancelled')
     }
-    expect(mockExec.records).toHaveLength(3)
+    expect(mockExec.records).toHaveLength(6) // cli 1, status 3 (status, apply, validate), instructions 2 (instructions, status)
     await cleanup()
   })
 

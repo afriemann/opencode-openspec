@@ -43,24 +43,6 @@ const SAMPLE_LIST_JSON = JSON.stringify({
   ],
 })
 
-const SAMPLE_STATUS_JSON = JSON.stringify({
-  isPlanningComplete: true,
-  isComplete: false,
-  artifacts: [
-    { id: 'proposal', status: 'complete' },
-    { id: 'specs',    status: 'complete' },
-    { id: 'design',   status: 'complete' },
-    { id: 'tasks',    status: 'complete' },
-  ],
-})
-
-const SAMPLE_INSTRUCTIONS_JSON = JSON.stringify({
-  template: '## Why\n\n<!-- ... -->',
-  instruction: 'Write the proposal...',
-  resolvedOutputPath: '/project/openspec/changes/my-change/proposal.md',
-  otherField: 'should not appear in output',
-})
-
 // ---------------------------------------------------------------------------
 // runOpenspec
 // Scenario: Read-only command returns stdout and exit code
@@ -261,8 +243,7 @@ describe('openspec_cli', () => {
 
 // ---------------------------------------------------------------------------
 // openspec_status
-// Scenario: Status returns canonical artifact order
-// Scenario: isPlanningComplete is surfaced, not isComplete
+// Scenarios for the result shape: test/status-instructions.test.js
 // ---------------------------------------------------------------------------
 
 describe('openspec_status', () => {
@@ -272,38 +253,6 @@ describe('openspec_status', () => {
     const plugin = await OpenSpecPlugin({ client, directory: '/project', exec: mockExec })
     return { plugin, mockExec, client }
   }
-
-  it('returns canonical order: proposal → design → specs → tasks', async () => {
-    const { plugin } = await makePlugin({ stdout: SAMPLE_STATUS_JSON, stderr: '', exitCode: 0 })
-    const result = JSON.parse(
-      await plugin.tool.openspec_status.execute({ change: 'my-change' }, makeContext()),
-    )
-    expect(result.order.map(o => o.artifact)).toEqual(['proposal', 'design', 'specs', 'tasks'])
-  })
-
-  it('surfaces isPlanningComplete from CLI response', async () => {
-    const { plugin } = await makePlugin({ stdout: SAMPLE_STATUS_JSON, stderr: '', exitCode: 0 })
-    const result = JSON.parse(
-      await plugin.tool.openspec_status.execute({ change: 'my-change' }, makeContext()),
-    )
-    expect(result.isPlanningComplete).toBe(true)
-  })
-
-  it('does NOT surface isComplete as a top-level headline field', async () => {
-    const { plugin } = await makePlugin({ stdout: SAMPLE_STATUS_JSON, stderr: '', exitCode: 0 })
-    const result = JSON.parse(
-      await plugin.tool.openspec_status.execute({ change: 'my-change' }, makeContext()),
-    )
-    expect(result).not.toHaveProperty('isComplete')
-  })
-
-  it('includes the raw CLI response under "raw"', async () => {
-    const { plugin } = await makePlugin({ stdout: SAMPLE_STATUS_JSON, stderr: '', exitCode: 0 })
-    const result = JSON.parse(
-      await plugin.tool.openspec_status.execute({ change: 'my-change' }, makeContext()),
-    )
-    expect(result.raw).toBeDefined()
-  })
 
   it('returns {error, exitCode} on non-zero CLI exit', async () => {
     const { plugin } = await makePlugin({ stdout: '', stderr: 'not found', exitCode: 1 })
@@ -328,8 +277,7 @@ describe('openspec_status', () => {
 
 // ---------------------------------------------------------------------------
 // openspec_instructions
-// Scenario: Returns the three fields needed to write an artifact
-// Scenario: resolvedOutputPath is the exact path to write
+// Scenarios for the result shape: test/status-instructions.test.js
 // ---------------------------------------------------------------------------
 
 describe('openspec_instructions', () => {
@@ -339,43 +287,6 @@ describe('openspec_instructions', () => {
     const plugin = await OpenSpecPlugin({ client, directory: '/project', exec: mockExec })
     return { plugin, mockExec, client }
   }
-
-  it('returns template, instruction, and resolvedOutputPath', async () => {
-    const { plugin } = await makePlugin({ stdout: SAMPLE_INSTRUCTIONS_JSON, stderr: '', exitCode: 0 })
-    const result = JSON.parse(
-      await plugin.tool.openspec_instructions.execute(
-        { artifact: 'proposal', change: 'my-change' },
-        makeContext(),
-      ),
-    )
-    expect(result.template).toBeTruthy()
-    expect(result.instruction).toBeTruthy()
-    expect(result.resolvedOutputPath).toBeTruthy()
-  })
-
-  it('does not include extra CLI fields in the output', async () => {
-    const { plugin } = await makePlugin({ stdout: SAMPLE_INSTRUCTIONS_JSON, stderr: '', exitCode: 0 })
-    const result = JSON.parse(
-      await plugin.tool.openspec_instructions.execute(
-        { artifact: 'proposal', change: 'my-change' },
-        makeContext(),
-      ),
-    )
-    expect(Object.keys(result)).toEqual(['template', 'instruction', 'resolvedOutputPath'])
-  })
-
-  it('resolvedOutputPath is the exact absolute path from the CLI', async () => {
-    const { plugin } = await makePlugin({ stdout: SAMPLE_INSTRUCTIONS_JSON, stderr: '', exitCode: 0 })
-    const result = JSON.parse(
-      await plugin.tool.openspec_instructions.execute(
-        { artifact: 'proposal', change: 'my-change' },
-        makeContext(),
-      ),
-    )
-    expect(result.resolvedOutputPath).toBe(
-      '/project/openspec/changes/my-change/proposal.md',
-    )
-  })
 
   it('returns {error} on spawn failure', async () => {
     const mockExec = createMockExec(new Error('spawn ENOENT'))
