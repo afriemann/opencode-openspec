@@ -14,6 +14,7 @@ OpenSpec organises each change as version-controlled artifacts in `openspec/chan
 Perform every `openspec` operation through the plugin tools, in this order of preference:
 - `openspec_status` for change status in one call: returns `isPlanningComplete`, `artifacts` (schema order; each `id`, `status` ready|blocked|done, `requires`, `missingDeps`, absolute `outputPath`), `applyRequires`, `nextSteps`, `apply` (task `progress` and `tasks`, or `null`) and `validation` (`valid`, `issues`, or `null`).
 - `openspec_instructions` for artifact guidance: accepts any artifact id of the change's schema except `apply` (`unsupported-artifact`); returns `template`, `instruction`, absolute `outputPath`, `existingOutputPaths`, `unlocks` and `dependencies` (`id`, `path`, `content`, `truncated`: the text of the artifacts this one builds on, capped at 20000 characters each).
+- `openspec_write_proposal`, `openspec_write_spec`, `openspec_write_design`, `openspec_write_tasks` to create artifacts, and `openspec_complete_tasks` to tick tasks (see Creating Artifacts).
 - `openspec_cli` for everything else, including `instructions archive`, which has no dedicated tool; it returns `data` when stdout is JSON, else `stdout`, plus `stderr` and `exitCode`. Pass the command without the `openspec` prefix, with separate option and value tokens (`--change "<name>"`, not `--change=<name>`).
 
 Fall back to raw `openspec` via a shell only when these tools are absent from your toolset. A refusal (`unaudited-command`, `permission-unavailable`, a blocked verb) or a permission denial is not absence: report it to the user and never retry the command through a shell. With a worktree active, `workdir` is not required.
@@ -39,20 +40,33 @@ If `openspec/specs/<domain>/` is absent, do not create the delta change yet:
 
 1. `openspec_cli` `new change "<name>"` scaffolds the change directory.
 2. `openspec_status` with `change`: read `artifacts`. Write an artifact only when its `status` is `ready` (its `requires` are done; `missingDeps` names what blocks it). Artifact order is display order, not dependency: in the default schema, design and specs both require only the proposal, and tasks requires both. `applyRequires` lists the artifacts needed before implementation; confirm `isPlanningComplete` is `true` first.
-3. For each artifact, `openspec_instructions` with `artifact` and `change`; act on:
-   - `template`: markdown starter; use it as the opening structure
-   - `instruction`: authoring guidance; apply it, do NOT copy it into the file
-   - `dependencies[].content`: the artifacts this one builds on; use it instead of re-reading them
-   - `outputPath`: absolute path to write the finished file to; for `specs` it is the `specs/` directory, so write `specs/<capability>/spec.md` inside it
-4. `openspec_status` `validation` reports structural completeness (`openspec_cli` `validate <name>` for the full report).
+3. For each artifact, `openspec_instructions` with `artifact` and `change` for what it should contain: apply `instruction` (never copy it into the file) and use `dependencies[].content` (the artifacts this one builds on) instead of re-reading them.
+4. Write it with the matching tool, never by filling `template` into a hand-written file. The tool owns the markup; supply content as structured fields (all take `change`, `overwrite`, `workdir`):
+   - `openspec_write_proposal`: `why`, `changes[]`, `impact`, `newCapabilities[{name, description}]`, `modifiedCapabilities[{name, description}]`, optional `productIntent`, `skipSpecs`.
+   - `openspec_write_spec` (one call per capability): `capability`, `purpose`, `added[]`, `modified[]` (each `{name, text, scenarios: [{name, when, then}]}`; `when`/`then` take a string or a list), `removed[{name, reason}]`, `renamed[{from, to}]`.
+   - `openspec_write_design`: `context`, `goals[]`, `nonGoals[]`, `decisions[{title, rationale, alternatives}]`, `risks[]`.
+   - `openspec_write_tasks`: `groups[{title, tasks[]}]`; the tool numbers them `1.1`, `1.2`, `2.1`.
+5. Each write returns `{ path, validation }`. The artifact is written even when `validation` fails; partial artifacts are normal mid-planning, so read `validation.issues` and fix with `overwrite: true`. Refusals and errors write nothing:
+   - an existing file is refused with `reason: "exists"` unless `overwrite: true`
+   - `invalid-input` names the offending field. Names, titles, list items and scenario `when`/`then` parts must be single lines; free text (`why`, `impact`, `productIntent`, `purpose`, requirement `text`, removal `reason`, `context`, `rationale`, `alternatives`) may span lines, but no line may start with `#` or consist only of `=` characters or of two or more `-` characters (setext heading underlines)
+   - `too-large`: `tasks.md` or `.openspec.yaml` over 1 MiB
+   - `outside-change`: the change directory is a symlink out of the changes directory, or the changes directory resolves outside the planning root
+   - `write-failed`: the filesystem write failed
+   - `conflict` (`openspec_complete_tasks` only): `tasks.md` changed while authorization was pending; call again
+   - `unsupported-schema`: the change is not `spec-driven`; use `openspec_cli` and file tools instead
+6. `openspec_status` `validation` reports structural completeness (`openspec_cli` `validate <name>` for the full report).
 
-A change that alters no application behaviour (refactor, tooling, configuration, tests, documentation) has no delta specs: set `skip_specs: true` in its `.openspec.yaml` (alongside its `schema:` line), since `openspec validate` rejects a change with zero deltas otherwise.
+A change that alters no application behaviour (refactor, tooling, configuration, tests, documentation) has no delta specs: call `openspec_write_proposal` with `skipSpecs: true` (it sets `skip_specs: true` in `.openspec.yaml`), since `openspec validate` rejects a change with zero deltas otherwise.
+
+**Permissions:** V2 authorizes each write natively (action `openspec.write-artifact`; the host may allow, ask or deny). V1 asks for confirmation only when the call passes `overwrite: true`, and always for `openspec_complete_tasks`. Creating the change stays `openspec_cli` `new change`.
 
 Artifact roles: `proposal.md` records why and what; `design.md` records technical decisions and rationale, is written only when a real decision exists, and never holds requirements, scenarios, diagrams, alternatives nobody chose, or test and documentation plans; delta `specs/` record observable behaviour, one scenario per distinct behaviour; `tasks.md` holds only the checkbox list of implementation steps, one line each, never test-observation, verification, coverage or review items. Never write review findings or dispositions, decisions, rationale, verification evidence, test counts or progress notes into any artifact; those belong in the commit message and the conversation. State each fact in one artifact and point to it from the others.
 
 **Repository scope:** every artifact covers only this repository. Requirements describe behaviour this repository implements; tasks assign implementation and verification work inside this repository only (a task is in scope only if its edits and checks land in this repository's files). Never write a requirement or task whose work happens in another repository. Mention an external repository, service or dependency only where the change needs it as context (interface contract, version constraint, prerequisite, explicit out-of-scope boundary), stated as fact, not as work to do. Report actionable external work to the user in conversation, not in artifacts.
 
 ## Writing Good Specs
+
+`openspec_write_spec` renders the headings, nesting and file location below; the agent owns the content. It rejects (`invalid-input`) a requirement `text` without `SHALL`/`MUST`, an added or modified requirement without scenarios, a scenario without `when` or `then`, a `purpose` under 50 characters, and a `capability` that is not a single kebab-case segment. Give `purpose` only for a new capability. For a modified requirement the tool cannot see the existing one: pass its full text and EVERY existing scenario (see the MODIFIED rules below).
 
 - **Delta specs MUST be in subdirectory format:** `specs/<capability>/spec.md` inside the change directory (e.g. `specs/dispatcher/spec.md`). A flat `specs/<capability>.md` makes `openspec validate` report "No deltas found" even with valid headers.
 - **Delta H2 headers carry an operation prefix:** `## ADDED <Type>`, `## MODIFIED <Type>`, `## REMOVED <Type>`, or `## RENAMED <Type>` (e.g. `## ADDED Requirements`). Plain `## Requirements` is valid only in main specs; the validator error "No delta sections found" means a main-spec heading was used.
@@ -72,7 +86,7 @@ Artifact roles: `proposal.md` records why and what; `design.md` records technica
 
 ## Apply, Sync, Verify, Archive
 
-**Apply:** read `apply` from `openspec_status` for task progress (`openspec_instructions` does not accept `apply`), then implement against `tasks.md`. Mark each task `[x]` in `tasks.md` once completed and verified; `openspec archive` reads those checkboxes and warns on any unchecked item.
+**Apply:** read `apply` from `openspec_status` for task progress (`openspec_instructions` does not accept `apply`), then implement against `tasks.md`. Tick each task once completed and verified with `openspec_complete_tasks` (`change`, `tasks: ["1.1", ...]`, `done: false` unticks; all-or-nothing: an unknown or ambiguous number rejects the whole call; result `{ path, changed, unchanged, validation }`), not by editing `tasks.md`; `openspec archive` reads those checkboxes and warns on any unchecked item.
 
 **Sync:** update delta specs immediately, before continuing implementation, when (1) the scope or format changes mid-implementation, (2) implementation reveals a spec gap, or (3) an implementation decision diverges from the spec. The spec is the source of truth. Before archive, confirm the delta matches what was built.
 
@@ -82,7 +96,7 @@ Artifact roles: `proposal.md` records why and what; `design.md` records technica
 - Before archiving, call `openspec_cli` with `instructions archive --change "<name>" --json`.
 - Run `openspec_cli` with `archive <name> --yes`. Always pass `--yes`: the command issues two interactive prompts agents cannot answer in a non-TTY (unchecked `tasks.md` items warning; "Proceed with spec updates?"). Archive is destructive: V1 asks for confirmation; V2 runs it after native permission assertion, which the host may allow, ask, or deny.
 - For a change with no delta specs, use `archive <name> --yes --skip-specs`. It skips all spec updates without warning, so use it only when the change has no delta spec files.
-- If the incomplete-tasks warning fires despite finished work, tick every completed `tasks.md` item `[x]` and re-run.
+- If the incomplete-tasks warning fires despite finished work, tick every completed task with `openspec_complete_tasks` and re-run.
 - Do NOT modify the domain's main spec (`openspec/specs/<domain>/spec.md`) before archive completes. Archive applies the delta itself; pre-editing destroys the headings the delta targets and fails with "MODIFIED failed — not found".
 - Never archive by copying or moving files by hand; use only the command, so no duplicate remains under `openspec/changes/`.
 - After archive, verify `openspec/changes/` holds no directory for this change, that nothing outside `changes/archive/` still references `openspec/changes/<name>`, and that every `TBD - created by archiving` Purpose line in a merged main spec is replaced with a real one-sentence Purpose.
@@ -97,7 +111,9 @@ Artifact roles: `proposal.md` records why and what; `design.md` records technica
 | `openspec_cli` | `show <name>` | Inspect a change's current state |
 | `openspec_cli` | `new change "<name>"` | To scaffold a change |
 | `openspec_status` | `change` | After `new change` and during implementation, for artifact status, paths, task progress and validation |
-| `openspec_instructions` | `artifact`, `change` | Per artifact, for template, constraints and dependency content |
+| `openspec_instructions` | `artifact`, `change` | Per artifact, for guidance and dependency content |
+| `openspec_write_proposal` / `_spec` / `_design` / `_tasks` | `change` plus the artifact's fields | To write each artifact |
+| `openspec_complete_tasks` | `change`, `tasks`, `done` | To tick (or untick) finished tasks |
 | `openspec_cli` | `instructions archive --change "<name>" --json` | Before archiving, for archive guidance |
 | `openspec_cli` | `validate <name>` | After artifact creation |
 | `openspec_cli` | `archive <name> --yes` | After implementation and verification; add `--skip-specs` for a change with no delta specs |

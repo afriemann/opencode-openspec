@@ -82,6 +82,35 @@ describe('adapter conformance — CLI invocation', () => {
     expect(v2Result.content).toBe(v1Result)
   })
 
+  it('openspec_write_design writes the same file and returns the same result on both adapters', async () => {
+    const root = '/project/openspec/changes/my-change'
+    const handler = (argv) => {
+      if (argv[0] === 'status') return { stdout: JSON.stringify({ schemaName: 'spec-driven', changeRoot: root, planningHome: { changesDir: '/project/openspec/changes', root: '/project' } }), exitCode: 0 }
+      if (argv[0] === 'validate') return { stdout: JSON.stringify({ items: [{ valid: true, issues: [] }] }), exitCode: 0 }
+      return { stdout: '{"changes":[]}', exitCode: 0 }
+    }
+    const args = { change: 'my-change', context: 'Ctx.', decisions: [{ title: 'D', rationale: 'R' }] }
+    const io = () => ({ writeFile: jest.fn(async () => {}), pathExists: jest.fn(async () => false) })
+
+    const v1Io = io()
+    const v1Plugin = await OpenSpecPluginV1({ client: createMockV1Client(), directory: '/project', exec: createMockExec(handler), ...v1Io })
+    const v1Context = makeV1Context()
+    const v1Result = await v1Plugin.tool.openspec_write_design.execute(args, v1Context)
+
+    const v2Io = io()
+    const assert = jest.fn().mockResolvedValue(undefined)
+    const v2Ctx = createFakeV2Ctx({ directory: '/project', permission: { assert } })
+    await pluginV2.setup(v2Ctx, { exec: createMockExec(handler), ...v2Io })
+    const v2Result = await v2Ctx._editor.get('openspec_write_design').execute(args, { sessionID: 's1' })
+
+    expect(v1Io.writeFile.mock.calls).toEqual(v2Io.writeFile.mock.calls)
+    expect(v1Io.writeFile.mock.calls[0][1]).toBe(`${root}/design.md`)
+    expect(v2Result.content).toBe(v1Result)
+    expect(JSON.parse(v1Result)).toEqual({ path: `${root}/design.md`, validation: { valid: true, issues: [] } })
+    expect(v1Context.ask).not.toHaveBeenCalled()
+    expect(assert).toHaveBeenCalledWith(expect.objectContaining({ sessionID: 's1', action: 'openspec.write-artifact' }))
+  })
+
   it('openspec_status issues identical argv and cwd on both adapters', async () => {
     const responseJson = { stdout: '{"artifacts":[]}', stderr: '', exitCode: 0 }
 

@@ -85,10 +85,10 @@ describe('Injection cache next step', () => {
 describe('composeSystemParts', () => {
   const entry = (changes) => new Map([['/p', { present: true, changes, at: Date.now() }]])
 
-  it('Injection includes static tools notice: a single line naming the three tools', () => {
+  it('Injection includes static tools notice: a single line naming all eight tools', () => {
     const [notice] = composeSystemParts('/p', entry([]))
     expect(notice).not.toMatch(/\n/)
-    for (const name of ['openspec_cli', 'openspec_status', 'openspec_instructions']) {
+    for (const name of ['openspec_cli', 'openspec_status', 'openspec_instructions', 'openspec_write_proposal', 'openspec_write_spec', 'openspec_write_design', 'openspec_write_tasks', 'openspec_complete_tasks']) {
       expect(notice).toContain(name)
     }
   })

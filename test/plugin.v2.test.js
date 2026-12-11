@@ -152,7 +152,7 @@ describe('plugin.v2 setup()', () => {
     await (async () => {
       const ctx = createFakeCtx()
       const cleanup = await plugin.setup(ctx, { exec: mockExec })
-      const names = ['openspec_cli', 'openspec_status', 'openspec_instructions']
+      const names = ['openspec_cli', 'openspec_status', 'openspec_instructions', 'openspec_write_proposal', 'openspec_write_spec', 'openspec_write_design', 'openspec_write_tasks', 'openspec_complete_tasks']
       for (const name of names) {
         const descriptor = ctx._fakeEditor.get(name)
         expect(descriptor).toBeDefined()
@@ -441,7 +441,7 @@ describe('plugin.v2 bundled skill', () => {
       cleanup = await plugin.setup(ctx, opts)
       trigger()
       expect(stderr.mock.calls.some(([line]) => /skill/i.test(line))).toBe(true)
-      expect(ctx._fakeEditor.list()).toHaveLength(3)
+      expect(ctx._fakeEditor.list()).toHaveLength(8)
       const result = JSON.parse((await ctx._fakeEditor.get('openspec_cli').execute({ command: 'list --json' }, { sessionID: 's1' })).content)
       expect(result.exitCode).toBe(0)
       const event = { sessionID: 's1', system: [] }
