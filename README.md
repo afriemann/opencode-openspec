@@ -4,7 +4,7 @@ An [opencode](https://github.com/anomalyco/opencode) plugin that wraps the [Open
 
 ## Why
 
-Agents using OpenSpec must memorise exact CLI flag syntax, manually parse JSON output, and make multiple round-trips (e.g. call `openspec instructions` → extract the output path → write the file). This plugin removes that friction.
+Agents using OpenSpec must memorise exact CLI flag syntax, manually parse JSON output, and make multiple round-trips (e.g. call `openspec instructions` → fill the template → write the file → validate). This plugin removes that friction: status and instructions return parsed data, and dedicated tools write the artifacts in the format OpenSpec validates.
 
 ## Tools
 
@@ -153,11 +153,30 @@ Structured wrapper for `openspec instructions <artifact> --change <name> --json`
 
 Write the artifact to `outputPath`; for `specs` it is the `specs/` directory (write `specs/<capability>/spec.md` inside it). `dependencies` carry the text of the artifacts this one builds on, capped at 20,000 characters each (`truncated: true` when cut).
 
+### Artifact tools
+
+`openspec_write_proposal`, `openspec_write_spec`, `openspec_write_design`, `openspec_write_tasks` and `openspec_complete_tasks` take structured fields and write the artifact themselves, so the agent supplies content and the tool owns the markup (section headers, `## ADDED Requirements`, `#### Scenario:` with `**WHEN**`/`**THEN**`, numbered `- [ ] 1.1` checkboxes). `openspec_instructions` remains the source of guidance and dependency content.
+
+| Tool | Input (besides `change`, optional `workdir`) | Writes |
+| --- | --- | --- |
+| `openspec_write_proposal` | `why`, `changes[]`, `newCapabilities[{name, description}]`, `modifiedCapabilities[]`, `impact`, optional `productIntent`, `skipSpecs` | `proposal.md` (and `skip_specs: true` in `.openspec.yaml` with `skipSpecs`) |
+| `openspec_write_spec` | `capability`, optional `purpose` (new capability, 50+ characters), `added[]`, `modified[]` (`{name, text, scenarios[{name, when, then}]}`), `removed[{name, reason}]`, `renamed[{from, to}]` | `specs/<capability>/spec.md` |
+| `openspec_write_design` | `context`, `goals[]`, `nonGoals[]`, `decisions[{title, rationale, alternatives}]`, `risks[]` | `design.md` |
+| `openspec_write_tasks` | `groups[{title, tasks[]}]` (numbered by the tool) | `tasks.md` |
+| `openspec_complete_tasks` | `tasks[]` (numbers such as `"1.1"`), `done` (default `true`) | ticks or unticks checkboxes in `tasks.md` |
+
+Every call returns `{ path, validation }` (`openspec_complete_tasks` also `changed` and `unchanged`; a proposal with `skipSpecs` also `extraPaths`). An artifact is written even when `validation` reports problems; fix and re-run with `overwrite: true`.
+
+- **Spec rules the tools enforce:** names, titles, list items and scenario steps are single lines and free text has no line starting with `#` and no `===` or `---` underline line, so input cannot open sections of its own; requirement text contains `SHALL` or `MUST`; each added or modified requirement has at least one scenario with `when` and `then` (a string, or a list rendered as `WHEN`/`AND`); `capability` is a single kebab-case segment. A `modified` requirement must carry the full text and every scenario of the existing requirement, which the tool cannot see.
+- **Existing files:** refused with `{ cancelled: true, reason: "exists" }` unless `overwrite: true`. `openspec_complete_tasks` edits `tasks.md` in place and changes only the checkbox; an unknown or duplicated number rejects the whole call (`unknown-task`, `ambiguous-task`) and writes nothing, as does a `tasks.md` that changed while authorization was pending (`conflict`).
+- **Scope:** writes stay inside the change directory (symlinks resolved, a change directory that is a symlink out of the changes directory refused, non-regular files refused, `tasks.md` and `.openspec.yaml` over 1 MiB refused with `too-large`) and only the `spec-driven` schema is supported (`reason: "unsupported-schema"`; use `openspec_cli` and a file tool). Create the change first with `openspec_cli` (`new change <name>`). Bad input returns `reason: "invalid-input"` naming the field.
+- **Permissions:** V2 authorizes every write natively with action `openspec.write-artifact` (same fail-closed `permission-unavailable` behaviour as `openspec_cli`). V1 asks for confirmation only when the call passes `overwrite: true` (always for `openspec_complete_tasks`).
+
 ## System-prompt injection
 
 When opencode loads this plugin in a project that contains an `openspec/` directory, every LLM call receives two extra items injected into the system prompt:
 
-1. A **one-line tools notice** naming the three tools and directing the agent to use them instead of CLI commands.
+1. A **one-line tools notice** naming the plugin's eight tools and directing the agent to use them instead of CLI commands.
 2. A **dynamic active-changes summary** listing the first 5 changes with task-completion counts and the next step (`next: write specs`, `next: task 2: ...`, or `next: ready to archive`), plus a count of any omitted changes.
 
 The injection cache is populated on setup/session events and refreshed automatically after executed mutating tool calls. `openspec_status` and `openspec_instructions` also refresh it in the background when the entry is older than 30 seconds. The system-prompt transform hook performs no filesystem or subprocess I/O — it only reads the in-memory cache.

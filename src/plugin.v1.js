@@ -9,8 +9,8 @@
 // docs/v2-compat-audit.md). Keep it that way — import collaborators from
 // `./core.js`/`./lib/helpers.js`, never re-export them.
 //
-// Thin adapter over src/core.js: wraps the three tools with @opencode-ai/plugin's
-// `tool()`/`tool.schema` builder, and supplies V1-shaped capabilities
+// Thin adapter over src/core.js: wraps every tool with @opencode-ai/plugin's
+// `tool()`/`tool.schema` builder (arguments derived from TOOL_SCHEMAS), and supplies V1-shaped capabilities
 // ({exec, log, confirm, defaultDir}) to core's runtime-agnostic behavior functions.
 
 import { tool } from '@opencode-ai/plugin'
@@ -18,16 +18,13 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { logError } from './lib/helpers.js'
 import { createExec } from './lib/exec.js'
-import { readWithin } from './lib/fs.js'
+import { pathExists, readWithin, writeWithin } from './lib/fs.js'
+import { zodShape } from './lib/schema.js'
 import {
   handleSessionCreated,
   composeSystemParts,
-  executeOpenspecCli,
-  executeOpenspecStatus,
-  executeOpenspecInstructions,
+  TOOL_EXECUTORS,
   TOOL_SCHEMAS,
-  MIN_TIMEOUT_MS,
-  MAX_TIMEOUT_MS,
   TOOL_DESCRIPTIONS,
 } from './core.js'
 
@@ -35,7 +32,7 @@ import {
  * @param {{ client: object, directory: string }} input
  * @returns {Promise<object>} Hooks
  */
-async function OpenSpecPlugin({ client, directory, existsSync: _existsSync = existsSync, exec = createExec(), readFile = readWithin }) {
+async function OpenSpecPlugin({ client, directory, existsSync: _existsSync = existsSync, exec = createExec(), readFile = readWithin, writeFile = writeWithin, pathExists: _pathExists = pathExists }) {
   /** @type {Map<string, {present:boolean, changes:Array<{name:string,done:number,total:number}>, at:number}>} */
   const cacheByDir = new Map()
 
@@ -45,18 +42,15 @@ async function OpenSpecPlugin({ client, directory, existsSync: _existsSync = exi
   // Tools
   // ------------------------------------------------------------------
 
-  const openspecCli = tool({
-    description: TOOL_DESCRIPTIONS.openspec_cli,
-    args: {
-      command: tool.schema.string().describe(TOOL_SCHEMAS.openspec_cli.properties.command.description),
-      workdir: tool.schema.string().optional().describe(TOOL_SCHEMAS.openspec_cli.properties.workdir.description),
-      timeout: tool.schema.number().int().min(MIN_TIMEOUT_MS).max(MAX_TIMEOUT_MS).optional().describe(TOOL_SCHEMAS.openspec_cli.properties.timeout.description),
-    },
+  const tools = Object.fromEntries(Object.keys(TOOL_SCHEMAS).map((name) => [name, tool({
+    description: TOOL_DESCRIPTIONS[name],
+    args: zodShape(tool.schema, TOOL_SCHEMAS[name]),
     async execute(args, context) {
       const resolveCtx = { defaultDir: context.worktree ?? context.directory }
       const caps = {
         exec,
         log,
+        runtime: 'v1',
         confirm: (command) =>
           context.ask({
             permission: 'openspec',
@@ -65,35 +59,13 @@ async function OpenSpecPlugin({ client, directory, existsSync: _existsSync = exi
             metadata: { command },
           }),
         cacheByDir,
+        readFile,
+        writeFile,
+        pathExists: _pathExists,
       }
-      return executeOpenspecCli(args, resolveCtx, caps)
+      return TOOL_EXECUTORS[name](args, resolveCtx, caps)
     },
-  })
-
-  const openspecStatus = tool({
-    description: TOOL_DESCRIPTIONS.openspec_status,
-    args: {
-      change: tool.schema.string().describe(TOOL_SCHEMAS.openspec_status.properties.change.description),
-      workdir: tool.schema.string().optional().describe(TOOL_SCHEMAS.openspec_status.properties.workdir.description),
-    },
-    async execute(args, context) {
-      const resolveCtx = { defaultDir: context.worktree ?? context.directory }
-      return executeOpenspecStatus(args, resolveCtx, { exec, log, confirm: null, cacheByDir, readFile })
-    },
-  })
-
-  const openspecInstructions = tool({
-    description: TOOL_DESCRIPTIONS.openspec_instructions,
-    args: {
-      artifact: tool.schema.string().describe(TOOL_SCHEMAS.openspec_instructions.properties.artifact.description),
-      change: tool.schema.string().describe(TOOL_SCHEMAS.openspec_instructions.properties.change.description),
-      workdir: tool.schema.string().optional().describe(TOOL_SCHEMAS.openspec_instructions.properties.workdir.description),
-    },
-    async execute(args, context) {
-      const resolveCtx = { defaultDir: context.worktree ?? context.directory }
-      return executeOpenspecInstructions(args, resolveCtx, { exec, log, confirm: null, cacheByDir, readFile })
-    },
-  })
+  })]))
 
   // ------------------------------------------------------------------
   // Event hook
@@ -125,11 +97,7 @@ async function OpenSpecPlugin({ client, directory, existsSync: _existsSync = exi
 
   return {
     event: handleEvent,
-    tool: {
-      openspec_cli: openspecCli,
-      openspec_status: openspecStatus,
-      openspec_instructions: openspecInstructions,
-    },
+    tool: tools,
     'experimental.chat.system.transform': systemTransform,
   }
 }

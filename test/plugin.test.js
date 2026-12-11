@@ -128,7 +128,9 @@ describe('OpenSpecPlugin factory', () => {
     expect(plugin.tool).toBeDefined()
     expect(plugin.tool.openspec_cli).toBeDefined()
     expect(plugin.tool.openspec_status).toBeDefined()
-    expect(plugin.tool.openspec_instructions).toBeDefined()
+    for (const name of ['openspec_instructions', 'openspec_write_proposal', 'openspec_write_spec', 'openspec_write_design', 'openspec_write_tasks', 'openspec_complete_tasks']) {
+      expect(plugin.tool[name]).toBeDefined()
+    }
     expect(typeof plugin['experimental.chat.system.transform']).toBe('function')
   })
 })

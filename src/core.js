@@ -4,6 +4,7 @@
 
 import { parseCommand, classifyCommand, isDestructive } from './lib/helpers.js'
 import { createPermissionIntent, permissionUnavailable } from './lib/permissions.js'
+import { renderProposal, renderSpec, renderDesign, renderTasks, toggleTasks } from './lib/render.js'
 
 export { isDestructive }
 
@@ -20,7 +21,9 @@ export { isDestructive }
 export const V2_TOOL_OPTIONS = Object.freeze({ codemode: false })
 
 const TOOLS_NOTICE =
-  'This project uses OpenSpec: use the `openspec_cli`, `openspec_status` and `openspec_instructions` tools (see their descriptions) instead of the `openspec` CLI.'
+  'This project uses OpenSpec: use the `openspec_cli`, `openspec_status`, `openspec_instructions`, ' +
+  '`openspec_write_proposal`, `openspec_write_spec`, `openspec_write_design`, `openspec_write_tasks` and ' +
+  '`openspec_complete_tasks` tools (see their descriptions) instead of the `openspec` CLI and hand-written artifact files.'
 
 const MAX_SUMMARISED_CHANGES = 5
 const NEXT_STEP_TIMEOUT_MS = 5000
@@ -98,6 +101,15 @@ async function runJson(exec, dir, argv, timeoutMs, { anyExit = false } = {}) {
   } catch {
     return undefined
   }
+}
+
+/** The change's validation report as `{ valid, issues }`, or null when it cannot be had. */
+async function runValidation(exec, dir, change) {
+  const report = await runJson(exec, dir, ['validate', change, '--type', 'change', '--json'], INTERNAL_TIMEOUT_MS, { anyExit: true })
+  const item = report?.items?.[0]
+  return item
+    ? { valid: item.valid, issues: (item.issues ?? []).map(i => ({ level: i.level, path: i.path, message: i.message })) }
+    : null
 }
 
 /**
@@ -264,6 +276,7 @@ export function composeSystemParts(dir, cacheByDir) {
 /**
  * @typedef {{ exec: Function, log: (level: string, message: string, err?: unknown) => void,
  *   confirm: ((command: string) => Promise<void>) | null, cacheByDir: Map<string, object>,
+ *   readFile?: Function, writeFile?: Function, pathExists?: Function,
  *   runtime?: string, authorize?: (intent: object, context: object) => Promise<object | void> }} Caps
  * @typedef {{ defaultDir: string, sessionID?: string, sessionDirs?: Map<string,string>,
  *   agent?: string, messageID?: string, id?: string }} ResolveCtx
@@ -373,10 +386,10 @@ export async function executeOpenspecStatus(args, resolveCtx, caps) {
   const workdir = resolveWorkdir(args, resolveCtx)
   refreshIfStale(caps, workdir)
   try {
-    const [result, apply, report] = await Promise.all([
+    const [result, apply, validation] = await Promise.all([
       runOpenspec(caps.exec, workdir, ['status', '--change', args.change, '--json']),
       runJson(caps.exec, workdir, ['instructions', 'apply', '--change', args.change, '--json'], INTERNAL_TIMEOUT_MS),
-      runJson(caps.exec, workdir, ['validate', args.change, '--type', 'change', '--json'], INTERNAL_TIMEOUT_MS, { anyExit: true }),
+      runValidation(caps.exec, workdir, args.change),
     ])
     if (result.timedOut) return JSON.stringify(timeoutResult(result, INTERNAL_TIMEOUT_MS))
     if (result.exitCode !== 0) return JSON.stringify(failure(result))
@@ -386,7 +399,6 @@ export async function executeOpenspecStatus(args, resolveCtx, caps) {
     } catch (err) {
       return JSON.stringify({ error: `Failed to parse openspec output: ${err?.message}`, exitCode: null })
     }
-    const item = report?.items?.[0]
     return JSON.stringify({
       change: raw.changeName ?? args.change,
       schema: raw.schemaName,
@@ -401,9 +413,7 @@ export async function executeOpenspecStatus(args, resolveCtx, caps) {
       applyRequires: raw.applyRequires ?? [],
       nextSteps: raw.nextSteps ?? [],
       apply: apply ? { state: apply.state, progress: apply.progress, tasks: apply.tasks ?? [] } : null,
-      validation: item
-        ? { valid: item.valid, issues: (item.issues ?? []).map(i => ({ level: i.level, path: i.path, message: i.message })) }
-        : null,
+      validation,
     })
   } catch (err) {
     caps.log('error', 'openspec_status failed', err)
@@ -494,8 +504,260 @@ export async function executeOpenspecInstructions(args, resolveCtx, caps) {
 }
 
 // ---------------------------------------------------------------------------
+// Artifact writing
+// ---------------------------------------------------------------------------
+
+const MAX_ARTIFACT_BYTES = 1024 * 1024
+const SUPPORTED_SCHEMA = 'spec-driven'
+const WRITE_ACTION = 'openspec.write-artifact'
+const WRITE_REASONS = new Set(['outside-change', 'not-regular-file', 'exists'])
+
+const WRITERS = {
+  proposal: { tool: 'openspec_write_proposal', render: renderProposal, file: () => 'proposal.md' },
+  spec: { tool: 'openspec_write_spec', render: renderSpec, file: (args) => `specs/${args.capability}/spec.md` },
+  design: { tool: 'openspec_write_design', render: renderDesign, file: () => 'design.md' },
+  tasks: { tool: 'openspec_write_tasks', render: renderTasks, file: () => 'tasks.md' },
+}
+
+const invalidInput = (error) => JSON.stringify({ error, reason: 'invalid-input', exitCode: null })
+
+/** The change's directory, or a ready response when the change cannot be written to. */
+async function lookupChange(caps, workdir, change) {
+  const result = await runOpenspec(caps.exec, workdir, ['status', '--change', change, '--json'])
+  if (result.timedOut) return { response: timeoutResult(result, INTERNAL_TIMEOUT_MS) }
+  if (result.exitCode !== 0) return { response: failure(result) }
+  let raw
+  try {
+    raw = JSON.parse(result.stdout)
+  } catch (err) {
+    return { response: { error: `Failed to parse openspec output: ${err?.message}`, exitCode: null } }
+  }
+  if (raw.schemaName !== SUPPORTED_SCHEMA) {
+    return {
+      response: {
+        error: `Writing artifacts is supported for the ${SUPPORTED_SCHEMA} schema only; this change uses ${raw.schemaName}. Use openspec_cli and a file tool.`,
+        reason: 'unsupported-schema', schema: raw.schemaName, exitCode: null,
+      },
+    }
+  }
+  const absolute = (p) => typeof p === 'string' && /^(?:[A-Za-z]:)?[\\/]/.test(p)
+  if (!absolute(raw.changeRoot) || !absolute(raw.planningHome?.changesDir) || !absolute(raw.planningHome?.root)) {
+    return { response: { error: 'openspec status did not report the change directory', reason: 'write-failed', exitCode: null } }
+  }
+  return { root: raw.changeRoot, within: raw.planningHome.changesDir, bound: raw.planningHome.root }
+}
+
+/**
+ * The whole text of a file of the change, or null when it does not exist.
+ * A file over the cap is refused (`too-large`) rather than silently cut.
+ */
+async function readArtifact(caps, root, path) {
+  let text
+  try {
+    text = await caps.readFile(root, path, MAX_ARTIFACT_BYTES + 1)
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null
+    throw err
+  }
+  if (Buffer.byteLength(text) > MAX_ARTIFACT_BYTES) {
+    throw Object.assign(new Error(`${path} is larger than ${MAX_ARTIFACT_BYTES} bytes`), { reason: 'too-large' })
+  }
+  return text
+}
+
+const existsRefusal = (path) => ({ cancelled: true, reason: 'exists', path, hint: 'Pass overwrite: true to replace it' })
+
+/**
+ * V2 asserts the write natively; V1 asks when the call replaces a file
+ * (`overwrite`). A host decline propagates (V2) or cancels (V1); an unknown
+ * runtime is refused. Returns a refusal object, or null to proceed.
+ */
+async function authorizeWrite(caps, resolveCtx, { tool, workdir, root, relatives, overwrite }) {
+  if (caps.runtime === 'v2') {
+    if (typeof caps.authorize !== 'function') return permissionUnavailable('Native authorization capability is unavailable')
+    const refusal = await caps.authorize({
+      action: WRITE_ACTION, operation: 'write-artifact', workdir, argv: [tool, ...relatives],
+      resource: JSON.stringify([root, ...relatives]),
+    }, resolveCtx)
+    return refusal ?? null
+  }
+  if (caps.runtime !== 'v1') return permissionUnavailable('Unknown runtime: writes are not authorized')
+  if (overwrite) {
+    if (typeof caps.confirm !== 'function') return permissionUnavailable('Confirmation capability is unavailable')
+    try {
+      await caps.confirm(`${tool} ${relatives[0]}`)
+    } catch {
+      return { cancelled: true }
+    }
+  }
+  return null
+}
+
+/**
+ * Writes the files last to first (the primary file is `files[0]`, so a
+ * failure leaves nothing that blocks a retry), then returns the result with
+ * the change's validation.
+ */
+async function commitWrite(caps, workdir, change, { root, within, bound }, files, extra = {}) {
+  let current = files[0]
+  try {
+    for (current of [...files].reverse()) {
+      await caps.writeFile(root, `${root}/${current.relative}`, current.content, { overwrite: current.overwrite, within, bound })
+    }
+  } catch (err) {
+    const path = `${root}/${current.relative}`
+    if (err?.reason === 'exists') return JSON.stringify(existsRefusal(path))
+    const reason = WRITE_REASONS.has(err?.reason) ? err.reason : 'write-failed'
+    return JSON.stringify({ error: err?.message ?? String(err), reason, path, exitCode: null })
+  }
+  await populateCache(caps.cacheByDir, caps.exec, caps.log, workdir)
+  const validation = await runValidation(caps.exec, workdir, change)
+  return JSON.stringify({ path: `${root}/${files[0].relative}`, ...extra, validation })
+}
+
+/** `.openspec.yaml` with `skip_specs: true`, set in place or appended. */
+async function withSkipSpecs(caps, root) {
+  const text = (await readArtifact(caps, root, `${root}/.openspec.yaml`)) ?? ''
+  if (/^skip_specs:/m.test(text)) return text.replace(/^skip_specs:.*$/m, 'skip_specs: true').replace(/\n*$/, '\n')
+  return `${text}${text === '' || text.endsWith('\n') ? '' : '\n'}skip_specs: true\n`
+}
+
+/**
+ * Renders and writes one spec-driven artifact (`kind`: proposal, spec,
+ * design or tasks). Native authorization stays outside error conversion so
+ * a host decline keeps its control flow.
+ *
+ * @param {'proposal'|'spec'|'design'|'tasks'} kind
+ * @param {object} args
+ * @param {ResolveCtx} resolveCtx
+ * @param {Caps} caps
+ * @returns {Promise<string>} JSON-stringified result
+ */
+export async function executeWriteArtifact(kind, args, resolveCtx, caps) {
+  const writer = WRITERS[kind]
+  const rendered = writer.render(args)
+  if (rendered.error) return invalidInput(rendered.error)
+  const workdir = resolveWorkdir(args, resolveCtx)
+  const relative = writer.file(args)
+  let plan
+  try {
+    const found = await lookupChange(caps, workdir, args.change)
+    if (found.response) return JSON.stringify(found.response)
+    const target = `${found.root}/${relative}`
+    const exists = await caps.pathExists(target)
+    if (exists && args.overwrite !== true) return JSON.stringify(existsRefusal(target))
+    const files = [{ relative, content: rendered.content, overwrite: args.overwrite === true }]
+    if (kind === 'proposal' && args.skipSpecs === true) {
+      files.push({ relative: '.openspec.yaml', content: await withSkipSpecs(caps, found.root), overwrite: true })
+    }
+    plan = { root: found.root, within: found.within, bound: found.bound, files }
+  } catch (err) {
+    caps.log('error', `${writer.tool} failed`, err)
+    return JSON.stringify({ error: err?.message ?? String(err), ...(err?.reason && { reason: err.reason }), exitCode: null })
+  }
+  const refusal = await authorizeWrite(caps, resolveCtx, {
+    tool: writer.tool, workdir, root: plan.root, relatives: plan.files.map(f => f.relative), overwrite: args.overwrite === true,
+  })
+  if (refusal) return JSON.stringify(refusal)
+  const extra = plan.files.length > 1 ? { extraPaths: plan.files.slice(1).map(f => `${plan.root}/${f.relative}`) } : {}
+  return commitWrite(caps, workdir, args.change, plan, plan.files, extra)
+}
+
+/**
+ * Ticks or unticks numbered tasks in `tasks.md`, all or nothing.
+ *
+ * @param {{ change: string, tasks: string[], done?: boolean, workdir?: string }} args
+ * @param {ResolveCtx} resolveCtx
+ * @param {Caps} caps
+ * @returns {Promise<string>} JSON-stringified result
+ */
+export async function executeCompleteTasks(args, resolveCtx, caps) {
+  if (!Array.isArray(args.tasks) || args.tasks.length === 0 || !args.tasks.every(t => typeof t === 'string' && t.trim() !== '')) {
+    return invalidInput('tasks needs at least one task number such as "1.1"')
+  }
+  const workdir = resolveWorkdir(args, resolveCtx)
+  const done = args.done !== false
+  let plan
+  try {
+    const found = await lookupChange(caps, workdir, args.change)
+    if (found.response) return JSON.stringify(found.response)
+    const path = `${found.root}/tasks.md`
+    const text = await readArtifact(caps, found.root, path)
+    if (text === null) {
+      return JSON.stringify({ error: 'tasks.md does not exist', reason: 'not-found', path, exitCode: null })
+    }
+    const toggled = toggleTasks(text, args.tasks, done)
+    if (toggled.error) return JSON.stringify({ error: toggled.error, reason: toggled.reason, exitCode: null })
+    if (toggled.changed.length === 0) {
+      const validation = await runValidation(caps.exec, workdir, args.change)
+      return JSON.stringify({ path, changed: [], unchanged: toggled.unchanged, validation })
+    }
+    plan = { root: found.root, within: found.within, bound: found.bound, path, text, toggled }
+  } catch (err) {
+    caps.log('error', 'openspec_complete_tasks failed', err)
+    return JSON.stringify({ error: err?.message ?? String(err), ...(err?.reason && { reason: err.reason }), exitCode: null })
+  }
+  const refusal = await authorizeWrite(caps, resolveCtx, {
+    tool: 'openspec_complete_tasks', workdir, root: plan.root, relatives: ['tasks.md'], overwrite: true,
+  })
+  if (refusal) return JSON.stringify(refusal)
+  // Authorization may have waited on a person: refuse rather than overwrite an edit made meanwhile.
+  try {
+    if ((await readArtifact(caps, plan.root, plan.path)) !== plan.text) {
+      return JSON.stringify({ error: 'tasks.md changed while waiting for authorization; call again', reason: 'conflict', path: plan.path, exitCode: null })
+    }
+  } catch (err) {
+    return JSON.stringify({ error: err?.message ?? String(err), exitCode: null })
+  }
+  const { toggled } = plan
+  return commitWrite(caps, workdir, args.change, plan, [{ relative: 'tasks.md', content: toggled.text, overwrite: true }],
+    { changed: toggled.changed, unchanged: toggled.unchanged })
+}
+
+/** Every tool's executor, by tool name: `(args, resolveCtx, caps) => Promise<string>`. */
+export const TOOL_EXECUTORS = {
+  openspec_cli: executeOpenspecCli,
+  openspec_status: executeOpenspecStatus,
+  openspec_instructions: executeOpenspecInstructions,
+  openspec_write_proposal: (args, ctx, caps) => executeWriteArtifact('proposal', args, ctx, caps),
+  openspec_write_spec: (args, ctx, caps) => executeWriteArtifact('spec', args, ctx, caps),
+  openspec_write_design: (args, ctx, caps) => executeWriteArtifact('design', args, ctx, caps),
+  openspec_write_tasks: (args, ctx, caps) => executeWriteArtifact('tasks', args, ctx, caps),
+  openspec_complete_tasks: executeCompleteTasks,
+}
+
+// ---------------------------------------------------------------------------
 // Tool argument schemas (design.md: V2 tools are always JSON Schema)
 // ---------------------------------------------------------------------------
+
+// JSON Schema building blocks for the write tools.
+const str = (description) => ({ type: 'string', description })
+const bool = (description) => ({ type: 'boolean', description })
+const obj = (properties, required) => ({ type: 'object', properties, required })
+const list = (description, items, minItems) => ({ type: 'array', items, description, ...(minItems && { minItems }) })
+const strings = (description, minItems) => list(description, { type: 'string' }, minItems)
+const lines = (description) => ({ anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' }, minItems: 1 }], description })
+const capabilities = (description) =>
+  list(description, obj({ name: str('Capability name'), description: str('What it covers') }, ['name', 'description']))
+const requirements = (description) => list(description, obj({
+  name: str('Requirement name'),
+  text: str('Requirement statement; must contain SHALL or MUST'),
+  scenarios: list('At least one scenario', obj({
+    name: str('Scenario name'),
+    when: lines('WHEN condition (a string, or a list: the first is WHEN, the rest AND)'),
+    then: lines('THEN outcome (a string, or a list: the first is THEN, the rest AND)'),
+  }, ['name', 'when', 'then']), 1),
+}, ['name', 'text', 'scenarios']))
+const writeSchema = (properties, required) => ({
+  type: 'object',
+  properties: {
+    change: str('The change name'),
+    ...properties,
+    overwrite: bool('Replace the file if it already exists (default false: an existing file is refused)'),
+    workdir: str('Working directory for openspec'),
+  },
+  required: ['change', ...required],
+})
 
 export const TOOL_SCHEMAS = {
   openspec_cli: {
@@ -538,7 +800,55 @@ export const TOOL_SCHEMAS = {
     },
     required: ['artifact', 'change'],
   },
+  openspec_write_proposal: writeSchema({
+    why: str('Why the change is needed: the problem or opportunity (1-2 sentences)'),
+    changes: strings('What changes, one item per bullet; mark breaking changes with **BREAKING**', 1),
+    newCapabilities: capabilities('Capabilities introduced; each gets a specs/<name>/spec.md'),
+    modifiedCapabilities: capabilities('Existing capabilities whose requirements change (exact name under openspec/specs/)'),
+    impact: str('Affected code, APIs, dependencies, systems'),
+    productIntent: str('Optional product brief: actors, job to be done, must-keep capabilities, trust model'),
+    skipSpecs: bool('Set skip_specs: true in .openspec.yaml for a change with no spec deltas (pure refactor, tooling, docs)'),
+  }, ['why', 'changes', 'impact']),
+  openspec_write_spec: writeSchema({
+    capability: str('Capability name: a single kebab-case segment such as "user-auth"; the file is specs/<capability>/spec.md'),
+    purpose: str('One or two sentences (50+ characters) on what a NEW capability is for; omit for an existing capability'),
+    added: requirements('New requirements'),
+    modified: requirements('Changed requirements: give the full new text and EVERY scenario of the existing requirement'),
+    removed: list('Removed requirements', obj({ name: str('Requirement name'), reason: str('Why it is removed') }, ['name', 'reason'])),
+    renamed: list('Renamed requirements', obj({ from: str('Old requirement name'), to: str('New requirement name') }, ['from', 'to'])),
+  }, ['capability']),
+  openspec_write_design: writeSchema({
+    context: str('Current state and constraints that shape the approach'),
+    goals: strings('Goals'),
+    nonGoals: strings('Non-goals'),
+    decisions: list('Key decisions', obj({
+      title: str('Decision title'), rationale: str('Why this was chosen'), alternatives: str('Alternatives considered and why rejected'),
+    }, ['title', 'rationale'])),
+    risks: strings('Risks and trade-offs'),
+  }, ['context']),
+  openspec_write_tasks: writeSchema({
+    groups: list('Task groups; groups and tasks are numbered by the tool (1.1, 1.2, 2.1, ...)', obj({
+      title: str('Group title'), tasks: strings('Task descriptions', 1),
+    }, ['title', 'tasks']), 1),
+  }, ['groups']),
+  openspec_complete_tasks: {
+    type: 'object',
+    properties: {
+      change: str('The change name'),
+      tasks: strings('Task numbers to update, e.g. ["1.1", "2.3"]; all must exist or nothing is written', 1),
+      done: bool('true (default) ticks the tasks, false unticks them'),
+      workdir: str('Working directory for openspec'),
+    },
+    required: ['change', 'tasks'],
+  },
 }
+
+const WRITE_COMMON =
+  'Returns { path, validation: { valid, issues } | null } (the artifact is written even when validation fails) and refuses ' +
+  'an existing file unless overwrite is true ({ cancelled: true, reason: "exists" }). Writes stay inside the change ' +
+  'directory. Only the spec-driven schema is supported (reason unsupported-schema). Bad input returns reason ' +
+  'invalid-input naming the field. V2 authorizes every write natively (action openspec.write-artifact); V1 asks for ' +
+  'confirmation only when replacing a file.'
 
 export const TOOL_DESCRIPTIONS = {
   openspec_cli:
@@ -568,4 +878,20 @@ export const TOOL_DESCRIPTIONS = {
     'truncated }] }. outputPath is the absolute path to write (the specs/ directory for specs: write ' +
     'specs/<capability>/spec.md inside it); dependencies carry the text of the artifacts this one builds on ' +
     '(capped at 20000 characters each). For task progress use openspec_status.',
+  openspec_write_proposal:
+    'Write proposal.md of a spec-driven change from structured input; the tool owns the markup. ' + WRITE_COMMON,
+  openspec_write_spec:
+    'Write specs/<capability>/spec.md (a delta spec) of a spec-driven change from structured requirements ' +
+    '(added, modified, removed, renamed) with WHEN/THEN scenarios. Requirement text must contain SHALL or MUST; ' +
+    'a modified requirement needs its full text and every scenario. ' + WRITE_COMMON,
+  openspec_write_design:
+    'Write design.md of a spec-driven change from structured input (context, goals, non-goals, decisions, risks). ' + WRITE_COMMON,
+  openspec_write_tasks:
+    'Write tasks.md of a spec-driven change from task groups; the tool numbers groups and tasks (1.1, 1.2, 2.1, ...) ' +
+    'and renders unchecked checkboxes. ' + WRITE_COMMON,
+  openspec_complete_tasks:
+    'Tick (or untick with done: false) tasks of a spec-driven change by number, e.g. ["1.1", "2.3"]; only the checkbox of ' +
+    'those lines in tasks.md changes. All numbers must match exactly one task or nothing is written ' +
+    '(reason unknown-task or ambiguous-task). Returns { path, changed, unchanged, validation }. ' +
+    'V2 authorizes the write natively; V1 asks for confirmation.',
 }

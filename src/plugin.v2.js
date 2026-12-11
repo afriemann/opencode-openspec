@@ -16,9 +16,7 @@
 import {
   handleSessionCreated,
   composeSystemParts,
-  executeOpenspecCli,
-  executeOpenspecStatus,
-  executeOpenspecInstructions,
+  TOOL_EXECUTORS,
   TOOL_SCHEMAS,
   TOOL_DESCRIPTIONS,
   V2_TOOL_OPTIONS,
@@ -26,12 +24,12 @@ import {
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { createExec } from './lib/exec.js'
-import { readWithin } from './lib/fs.js'
+import { pathExists, readWithin, writeWithin } from './lib/fs.js'
 import { permissionUnavailable } from './lib/permissions.js'
 import { join } from 'node:path'
 
 const PLUGIN_NAME = 'opencode-openspec'
-const TOOL_NAMES = ['openspec_cli', 'openspec_status', 'openspec_instructions']
+const TOOL_NAMES = Object.keys(TOOL_SCHEMAS)
 
 // A hung cache probe must not stall plugin or host startup.
 const EAGER_CACHE_TIMEOUT_MS = 5000
@@ -99,7 +97,7 @@ export default {
    *   session: { hook(name: string, cb: Function): Promise<{dispose(): Promise<void>}> },
    * }} ctx
    */
-  async setup(ctx, { exec = createExec(), readSkillFile = readFileSync, readFile = readWithin } = {}) {
+  async setup(ctx, { exec = createExec(), readSkillFile = readFileSync, readFile = readWithin, writeFile = writeWithin, pathExists: _pathExists = pathExists } = {}) {
     const log = makeLog()
 
     /** @type {Map<string, object>} */
@@ -108,7 +106,7 @@ export default {
     const sessionDirs = new Map()
 
     const caps = {
-      exec, log, confirm: null, cacheByDir, readFile, runtime: 'v2',
+      exec, log, confirm: null, cacheByDir, readFile, writeFile, pathExists: _pathExists, runtime: 'v2',
       authorize: (intent, callingContext) => authorizeMutation(ctx, intent, callingContext),
     }
 
@@ -117,42 +115,21 @@ export default {
     // ------------------------------------------------------------------
 
     const toolRegistration = await ctx.tool.transform((editor) => {
-      editor.add({
-        name: 'openspec_cli',
-        description: TOOL_DESCRIPTIONS.openspec_cli,
-        input: TOOL_SCHEMAS.openspec_cli,
-        options: V2_TOOL_OPTIONS,
-        async execute(input, toolCtx) {
-          const resolveCtx = {
-            defaultDir: ctx.location.directory, sessionDirs,
-            sessionID: toolCtx?.sessionID, agent: toolCtx?.agent, messageID: toolCtx?.messageID, id: toolCtx?.id,
-          }
-          const result = await executeOpenspecCli(input, resolveCtx, caps)
-          return { content: result }
-        },
-      })
-      editor.add({
-        name: 'openspec_status',
-        description: TOOL_DESCRIPTIONS.openspec_status,
-        input: TOOL_SCHEMAS.openspec_status,
-        options: V2_TOOL_OPTIONS,
-        async execute(input, toolCtx) {
-          const resolveCtx = { defaultDir: ctx.location.directory, sessionID: toolCtx.sessionID, sessionDirs }
-          const result = await executeOpenspecStatus(input, resolveCtx, caps)
-          return { content: result }
-        },
-      })
-      editor.add({
-        name: 'openspec_instructions',
-        description: TOOL_DESCRIPTIONS.openspec_instructions,
-        input: TOOL_SCHEMAS.openspec_instructions,
-        options: V2_TOOL_OPTIONS,
-        async execute(input, toolCtx) {
-          const resolveCtx = { defaultDir: ctx.location.directory, sessionID: toolCtx.sessionID, sessionDirs }
-          const result = await executeOpenspecInstructions(input, resolveCtx, caps)
-          return { content: result }
-        },
-      })
+      for (const name of TOOL_NAMES) {
+        editor.add({
+          name,
+          description: TOOL_DESCRIPTIONS[name],
+          input: TOOL_SCHEMAS[name],
+          options: V2_TOOL_OPTIONS,
+          async execute(input, toolCtx) {
+            const resolveCtx = {
+              defaultDir: ctx.location.directory, sessionDirs,
+              sessionID: toolCtx?.sessionID, agent: toolCtx?.agent, messageID: toolCtx?.messageID, id: toolCtx?.id,
+            }
+            return { content: await TOOL_EXECUTORS[name](input, resolveCtx, caps) }
+          },
+        })
+      }
 
       // Defensive post-registration assertion (design.md D-2, code-reviewer-
       // mandated in the opencode-use port): a tool silently losing
