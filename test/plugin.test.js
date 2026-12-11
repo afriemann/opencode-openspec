@@ -172,12 +172,12 @@ describe('openspec_cli', () => {
     return { plugin, mockExec, client }
   }
 
-  it('runs a read-only command and returns {stdout, stderr, exitCode}', async () => {
+  it('runs a read-only command and returns JSON stdout as {data, stderr, exitCode}', async () => {
     const { plugin } = await makePlugin({ stdout: '{"changes":[]}', stderr: '', exitCode: 0 })
     const result = JSON.parse(
       await plugin.tool.openspec_cli.execute({ command: 'list --json' }, makeContext()),
     )
-    expect(result).toEqual({ stdout: '{"changes":[]}', stderr: '', exitCode: 0 })
+    expect(result).toEqual({ data: { changes: [] }, stderr: '', exitCode: 0 })
   })
 
   it('returns a non-zero exitCode as a normal result', async () => {

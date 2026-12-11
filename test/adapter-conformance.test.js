@@ -78,7 +78,7 @@ describe('adapter conformance — CLI invocation', () => {
     expect(v1Call.cmd).toBe(v2Call.cmd)
     expect(v1Call.cwd).toBe(v2Call.cwd)
     expect(v1Call.cwd).toBe('/project')
-    expect(JSON.parse(v1Result)).toEqual(responseJson)
+    expect(JSON.parse(v1Result)).toEqual({ data: { changes: [] }, stderr: '', exitCode: 0 })
     expect(v2Result.content).toBe(v1Result)
   })
 

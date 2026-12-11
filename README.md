@@ -20,7 +20,7 @@ openspec_cli({ command: "archive my-change --yes" })
 openspec_cli({ command: "validate --all --json", timeout: 30000 })
 ```
 
-Returns `{ stdout, stderr, exitCode }`. A non-zero `exitCode` is a normal result — inspect `stderr` for details.
+Returns `{ data, stderr, exitCode }` when stdout is JSON (`data` is the parsed value and `stdout` is omitted), otherwise `{ stdout, stderr, exitCode }`. A non-zero `exitCode` is a normal result — inspect `stderr` for details.
 
 - **Quoting:** the command is split shell-style (single quotes, double quotes, backslash escapes). There is no expansion of `$VAR`, `~` or globs, and no pipes, redirects or `;`. A leading `openspec` is ignored.
 - **Non-interactive:** every command runs with stdin closed and no injected flags. The CLI itself refuses pickers and prompts when there is no terminal.
@@ -146,10 +146,10 @@ Write the artifact content to `resolvedOutputPath`.
 
 When opencode loads this plugin in a project that contains an `openspec/` directory, every LLM call receives two extra items injected into the system prompt:
 
-1. A **static tools notice** naming the three tools and directing the agent to use them instead of CLI commands.
-2. A **dynamic active-changes summary** listing current changes with task-completion counts.
+1. A **one-line tools notice** naming the three tools and directing the agent to use them instead of CLI commands.
+2. A **dynamic active-changes summary** listing the first 5 changes with task-completion counts and the next step (`next: write specs`, `next: task 2: ...`, or `next: ready to archive`), plus a count of any omitted changes.
 
-The injection cache is populated on setup/session events and refreshed automatically after executed mutating tool calls. The system-prompt transform hook performs no filesystem or subprocess I/O — it only reads the in-memory cache.
+The injection cache is populated on setup/session events and refreshed automatically after executed mutating tool calls. `openspec_status` and `openspec_instructions` also refresh it in the background when the entry is older than 30 seconds. The system-prompt transform hook performs no filesystem or subprocess I/O — it only reads the in-memory cache.
 
 - **On V1**, the cache is populated on the `session.created` event.
 - **On V2**, the cache is populated **eagerly at plugin `setup()`**, using the plugin's own load-time directory — live verification against the real V2 host (`@opencode/cli` 2.0.3) found that `session.created` does not fire for single-shot `opencode run` invocations, so waiting on it alone would leave the cache empty. A `session.created` subscription is still kept as defense-in-depth for other hosting modes.

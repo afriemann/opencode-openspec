@@ -21,12 +21,12 @@ export const V2_TOOL_OPTIONS = Object.freeze({ codemode: false })
 
 const CANONICAL_ORDER = ['proposal', 'design', 'specs', 'tasks']
 
-const TOOLS_NOTICE = `## OpenSpec tools available
+const TOOLS_NOTICE =
+  'This project uses OpenSpec: use the `openspec_cli`, `openspec_status` and `openspec_instructions` tools (see their descriptions) instead of the `openspec` CLI.'
 
-This project uses OpenSpec. Use these tools instead of running \`openspec\` CLI commands directly:
-- \`openspec_cli\` — run any openspec subcommand (e.g. \`openspec_cli({ command: "list --json" })\`)
-- \`openspec_status\` — get structured artifact status for a change in canonical order
-- \`openspec_instructions\` — get template, authoring guidance, and output path for an artifact`
+const MAX_SUMMARISED_CHANGES = 5
+const NEXT_STEP_TIMEOUT_MS = 5000
+const STALE_AFTER_MS = 30000
 
 export const DEFAULT_TIMEOUT_MS = 120000
 export const MIN_TIMEOUT_MS = 1000
@@ -86,7 +86,54 @@ export function runOpenspec(exec, cwd, argv, timeoutMs = INTERNAL_TIMEOUT_MS) {
 // ---------------------------------------------------------------------------
 
 /**
+ * Runs an openspec command and returns its parsed JSON stdout, or undefined
+ * on any failure (spawn error, non-zero exit, timeout, non-JSON output).
+ */
+async function runJson(exec, dir, argv, timeoutMs) {
+  try {
+    const proc = await runOpenspec(exec, dir, argv, timeoutMs)
+    if (proc.timedOut || proc.exitCode !== 0) return undefined
+    return JSON.parse(proc.stdout)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The next action for a change: the first artifact ready to write while
+ * planning is open, then the first unchecked task, then "ready to archive".
+ * Undefined when the CLI cannot say.
+ */
+async function deriveNextStep(exec, dir, name) {
+  const status = await runJson(exec, dir, ['status', '--change', name, '--json'], NEXT_STEP_TIMEOUT_MS)
+  if (!status) return undefined
+  if (!status.isPlanningComplete) {
+    const ready = (status.artifacts ?? []).find(a => a.status === 'ready')
+    return ready ? `write ${ready.id}` : undefined
+  }
+  const apply = await runJson(exec, dir, ['instructions', 'apply', '--change', name, '--json'], NEXT_STEP_TIMEOUT_MS)
+  if (!apply) return undefined
+  const task = (apply.tasks ?? []).find(t => !t.done)
+  if (task) return `task ${task.id}: ${task.description}`
+  return apply.state === 'all_done' ? 'ready to archive' : undefined
+}
+
+// Per cache map and directory: the sequence number of the newest populate
+// started (an older one must not overwrite its result) and whether a
+// background refresh is running (at most one at a time).
+const populateState = new WeakMap()
+
+function stateFor(cacheByDir, dir) {
+  let perDir = populateState.get(cacheByDir)
+  if (!perDir) populateState.set(cacheByDir, (perDir = new Map()))
+  let state = perDir.get(dir)
+  if (!state) perDir.set(dir, (state = { latest: 0, refreshing: false }))
+  return state
+}
+
+/**
  * Populate (or refresh) the injection cache entry for a project directory.
+ * When several populates overlap, only the newest one writes its result.
  *
  * @param {Map<string, object>} cacheByDir
  * @param {Function} exec
@@ -95,11 +142,21 @@ export function runOpenspec(exec, cwd, argv, timeoutMs = INTERNAL_TIMEOUT_MS) {
  * @param {number} [timeoutMs]
  */
 export async function populateCache(cacheByDir, exec, log, dir, timeoutMs) {
+  const state = stateFor(cacheByDir, dir)
+  const mine = ++state.latest
+  const isCurrent = () => state.latest === mine
+  // Keep the last good entry: an empty one would hide the active changes.
+  // Its timestamp moves so a failing refresh is not retried on every call.
+  const keepPrevious = () => {
+    if (!isCurrent()) return
+    const previous = cacheByDir.get(dir)
+    if (previous) previous.at = Date.now()
+    else cacheByDir.set(dir, { present: true, changes: [], at: Date.now() })
+  }
   try {
     const proc = await runOpenspec(exec, dir, ['list', '--json'], timeoutMs)
     if (proc.timedOut || proc.exitCode !== 0) {
-      // Keep the last good entry: an empty one would hide the active changes.
-      if (!cacheByDir.has(dir)) cacheByDir.set(dir, { present: true, changes: [], at: Date.now() })
+      keepPrevious()
       return
     }
     let changes = []
@@ -113,13 +170,34 @@ export async function populateCache(cacheByDir, exec, log, dir, timeoutMs) {
     } catch {
       // JSON parse failure — leave changes empty, cache still marked present
     }
-    cacheByDir.set(dir, { present: true, changes, at: Date.now() })
+    await Promise.all(
+      changes.slice(0, MAX_SUMMARISED_CHANGES).map(async c => {
+        c.next = await deriveNextStep(exec, dir, c.name)
+      }),
+    )
+    if (isCurrent()) cacheByDir.set(dir, { present: true, changes, at: Date.now() })
   } catch (err) {
     log('error', `populateCache failed for ${dir}`, err)
-    if (!cacheByDir.has(dir)) {
-      cacheByDir.set(dir, { present: true, changes: [], at: Date.now() })
-    }
+    keepPrevious()
   }
+}
+
+/**
+ * Starts a cache refresh without waiting for it when the entry for `dir` is
+ * older than STALE_AFTER_MS and no refresh is already running. Never called
+ * from the injection hook, which must stay free of subprocesses.
+ */
+function refreshIfStale(caps, dir) {
+  const entry = caps.cacheByDir.get(dir)
+  if (!entry?.present || Date.now() - entry.at <= STALE_AFTER_MS) return
+  const state = stateFor(caps.cacheByDir, dir)
+  if (state.refreshing) return
+  state.refreshing = true
+  populateCache(caps.cacheByDir, caps.exec, caps.log, dir)
+    .catch(() => {}) // a throwing log callback must not become an unhandled rejection
+    .finally(() => {
+      state.refreshing = false
+    })
 }
 
 /**
@@ -169,9 +247,11 @@ export function composeSystemParts(dir, cacheByDir) {
   const parts = [TOOLS_NOTICE]
   if (entry.changes.length > 0) {
     const lines = entry.changes
-      .map(c => `  - ${c.name} (${c.done}/${c.total} tasks done)`)
-      .join('\n')
-    parts.push(`## Active OpenSpec changes\n\n${lines}`)
+      .slice(0, MAX_SUMMARISED_CHANGES)
+      .map(c => `  - ${c.name} (${c.done}/${c.total} tasks done)${c.next ? ` - next: ${c.next}` : ''}`)
+    const omitted = entry.changes.length - lines.length
+    if (omitted > 0) lines.push(`  - ... ${omitted} more`)
+    parts.push(`## Active OpenSpec changes\n\n${lines.join('\n')}`)
   }
   return parts
 }
@@ -266,7 +346,12 @@ export async function executeOpenspecCli(args, resolveCtx, caps) {
   if (!readOnly) await populateCache(caps.cacheByDir, caps.exec, caps.log, workdir)
 
   if (result.timedOut) return JSON.stringify(timeoutResult(result, timeoutMs))
-  return JSON.stringify({ stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode })
+  const { stderr, exitCode } = result
+  try {
+    return JSON.stringify({ data: JSON.parse(result.stdout), stderr, exitCode })
+  } catch {
+    return JSON.stringify({ stdout: result.stdout, stderr, exitCode })
+  }
 }
 
 /**
@@ -277,6 +362,7 @@ export async function executeOpenspecCli(args, resolveCtx, caps) {
  */
 export async function executeOpenspecStatus(args, resolveCtx, caps) {
   const workdir = resolveWorkdir(args, resolveCtx)
+  refreshIfStale(caps, workdir)
   try {
     const result = await runOpenspec(caps.exec, workdir, ['status', '--change', args.change, '--json'])
     if (result.timedOut) return JSON.stringify(timeoutResult(result, INTERNAL_TIMEOUT_MS))
@@ -309,6 +395,7 @@ export async function executeOpenspecStatus(args, resolveCtx, caps) {
  */
 export async function executeOpenspecInstructions(args, resolveCtx, caps) {
   const workdir = resolveWorkdir(args, resolveCtx)
+  refreshIfStale(caps, workdir)
   try {
     const result = await runOpenspec(caps.exec, workdir, ['instructions', args.artifact, '--change', args.change, '--json'])
     if (result.timedOut) return JSON.stringify(timeoutResult(result, INTERNAL_TIMEOUT_MS))
@@ -386,7 +473,8 @@ export const TOOL_DESCRIPTIONS = {
     '(e.g. "list --json", "new change my-change", "validate my-change", "archive my-change --yes"). ' +
     'Single/double quotes and backslashes group arguments; no shell expansion, pipes or redirects. ' +
     'Commands run non-interactively with stdin closed and are killed after `timeout` ms (default 120000). ' +
-    'Returns { stdout, stderr, exitCode }; a non-zero exitCode is a normal result, inspect stderr. ' +
+    'Returns { data, stderr, exitCode } when stdout is JSON (already parsed), else { stdout, stderr, exitCode }; ' +
+    'a non-zero exitCode is a normal result, inspect stderr. ' +
     'Failures return { error, reason, exitCode: null } (parse-error, invalid-timeout, spawn-failed) or ' +
     '{ timedOut: true, reason: "timeout" }. Refused without running ({ cancelled: true, reason, hint }): ' +
     'config edit, workset open (interactive), completion install|uninstall, feedback (outside the project). ' +
