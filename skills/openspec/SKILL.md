@@ -17,7 +17,7 @@ Perform every `openspec` operation through the plugin tools, in this order of pr
 - `openspec_write_proposal`, `openspec_write_spec`, `openspec_write_design`, `openspec_write_tasks` to create artifacts, and `openspec_complete_tasks` to tick tasks (see Creating Artifacts).
 - `openspec_cli` for everything else, including `instructions archive`, which has no dedicated tool; it returns `data` when stdout is JSON, else `stdout`, plus `stderr` and `exitCode`. Pass the command without the `openspec` prefix, with separate option and value tokens (`--change "<name>"`, not `--change=<name>`).
 
-Fall back to raw `openspec` via a shell only when these tools are absent from your toolset. A refusal (`unaudited-command`, `permission-unavailable`, a blocked verb) or a permission denial is not absence: report it to the user and never retry the command through a shell. With a worktree active, `workdir` is not required.
+Fall back to raw `openspec` via a shell only when these tools are absent from your toolset. A refusal (`unaudited-command`, `permission-unavailable`, a blocked verb) or a permission denial is not absence: report it to the user and never retry the command through a shell. A call without `workdir` runs in the session's current directory (on V2 this follows the session after it moves to another directory); an explicit `workdir` always wins.
 
 ## Setup
 
@@ -46,7 +46,7 @@ If `openspec/specs/<domain>/` is absent, do not create the delta change yet:
    - `openspec_write_spec` (one call per capability): `capability`, `purpose`, `added[]`, `modified[]` (each `{name, text, scenarios: [{name, when, then}]}`; `when`/`then` take a string or a list), `removed[{name, reason}]`, `renamed[{from, to}]`.
    - `openspec_write_design`: `context`, `goals[]`, `nonGoals[]`, `decisions[{title, rationale, alternatives}]`, `risks[]`.
    - `openspec_write_tasks`: `groups[{title, tasks[]}]`; the tool numbers them `1.1`, `1.2`, `2.1`.
-5. Each write returns `{ path, validation }`. The artifact is written even when `validation` fails; partial artifacts are normal mid-planning, so read `validation.issues` and fix with `overwrite: true`. Refusals and errors write nothing:
+5. Each write returns `{ path, validation }`. The artifact is written even when `validation` fails; partial artifacts are normal mid-planning, so read `validation.issues` and fix with `overwrite: true`. Overwrite replaces the whole file: read the existing file first and pass its full contents plus your change (for specs: all existing requirements plus the edit), or the omitted content is lost. Refusals and errors write nothing:
    - an existing file is refused with `reason: "exists"` unless `overwrite: true`
    - `invalid-input` names the offending field. Names, titles, list items and scenario `when`/`then` parts must be single lines; free text (`why`, `impact`, `productIntent`, `purpose`, requirement `text`, removal `reason`, `context`, `rationale`, `alternatives`) may span lines, but no line may start with `#` or consist only of `=` characters or of two or more `-` characters (setext heading underlines)
    - `too-large`: `tasks.md` or `.openspec.yaml` over 1 MiB

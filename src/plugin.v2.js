@@ -173,9 +173,11 @@ export default {
     )
 
     // ------------------------------------------------------------------
-    // Event subscription (session.created -> cache re-population, kept as
-    // defense-in-depth: some hosting modes, e.g. a persistent multi-session
-    // server, may still emit it with a session-specific directory)
+    // Event subscription. session.created seeds the session directory and
+    // re-populates the cache (defense-in-depth: some hosting modes may emit it
+    // with a session-specific directory). session.moved updates the session
+    // directory so later calls without workdir follow the session. Cache
+    // refreshes are fire-and-forget so a slow probe never blocks later events.
     // ------------------------------------------------------------------
 
     const controller = new AbortController()
@@ -184,13 +186,19 @@ export default {
       try {
         for await (const rawEvent of ctx.event.subscribe({ signal: controller.signal })) {
           try {
-            if (rawEvent.type !== 'session.created') continue // unmapped: no await, no cost
+            if (rawEvent.type !== 'session.created' && rawEvent.type !== 'session.moved') continue // unmapped: no await, no cost
             const { sessionID, location } = rawEvent.data ?? {}
-            const dir = location?.directory ?? ctx.location.directory
-            if (sessionID && dir) {
-              sessionDirs.set(sessionID, dir)
+            let dir
+            if (rawEvent.type === 'session.created') {
+              dir = location?.directory ?? ctx.location.directory
+            } else {
+              if (!isNonEmptyString(sessionID) || !isNonEmptyString(location?.directory)) continue
+              dir = location.directory
             }
-            await handleSessionCreated(cacheByDir, exec, log, existsSync, dir, { join })
+            if (!isNonEmptyString(dir)) continue
+            if (isNonEmptyString(sessionID)) sessionDirs.set(sessionID, dir)
+            handleSessionCreated(cacheByDir, exec, log, existsSync, dir, { join })
+              .catch((err) => log('error', `cache refresh failed for '${rawEvent.type}'`, err))
           } catch (err) {
             log('error', `event handling failed for '${rawEvent?.type}'`, err)
           }
