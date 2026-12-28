@@ -662,3 +662,109 @@ describe('plugin.v2 system-prompt context hook', () => {
     rmSync(projectDir, { recursive: true, force: true })
   })
 })
+
+// ---------------------------------------------------------------------------
+// spec: openspec/specs/tools/spec.md, openspec/specs/system-prompt/spec.md
+// session.moved handling
+// ---------------------------------------------------------------------------
+
+describe('plugin.v2 session.moved', () => {
+  const created = (sessionID, directory) => ({ type: 'session.created', data: { sessionID, location: { directory } } })
+  const moved = (sessionID, directory) => ({ type: 'session.moved', data: { sessionID, location: { directory } } })
+
+  async function cwdOfCall(ctx, mockExec, input = { command: 'list --json' }, sessionID = 's1') {
+    await ctx._fakeEditor.get('openspec_cli').execute(input, { sessionID })
+    return mockExec.records.at(-1).cwd
+  }
+
+  it('Moved session uses its new directory', async () => {
+    const mockExec = createMockExec({ stdout: 'ok', stderr: '', exitCode: 0 })
+    const ctx = createFakeCtx({ directory: '/default-dir' })
+    const cleanup = await plugin.setup(ctx, { exec: mockExec })
+
+    ctx._eventStream.pushEvent(created('s1', '/dir-a'))
+    ctx._eventStream.pushEvent(moved('s1', '/dir-b'))
+    await flushMicrotasks()
+    expect(await cwdOfCall(ctx, mockExec)).toBe('/dir-b')
+
+    ctx._eventStream.pushEvent(moved('s1', '/dir-c'))
+    await flushMicrotasks()
+    expect(await cwdOfCall(ctx, mockExec)).toBe('/dir-c')
+
+    ctx._eventStream.pushEvent(moved('s1', '/dir-a'))
+    await flushMicrotasks()
+    expect(await cwdOfCall(ctx, mockExec)).toBe('/dir-a')
+
+    expect(await cwdOfCall(ctx, mockExec, { command: 'list --json', workdir: '/explicit-dir' })).toBe('/explicit-dir')
+    await cleanup()
+  })
+
+  it('Malformed move is ignored', async () => {
+    const mockExec = createMockExec({ stdout: 'ok', stderr: '', exitCode: 0 })
+    const ctx = createFakeCtx({ directory: '/default-dir' })
+    const cleanup = await plugin.setup(ctx, { exec: mockExec })
+
+    ctx._eventStream.pushEvent(created('s1', '/dir-a'))
+    ctx._eventStream.pushEvent({ type: 'session.moved' })
+    ctx._eventStream.pushEvent({ type: 'session.moved', data: { sessionID: 's1' } })
+    ctx._eventStream.pushEvent({ type: 'session.moved', data: { sessionID: 's1', location: { directory: 42 } } })
+    ctx._eventStream.pushEvent({ type: 'session.moved', data: { sessionID: 's1', location: { directory: '' } } })
+    ctx._eventStream.pushEvent({ type: 'session.moved', data: { sessionID: '', location: { directory: '/dir-x' } } })
+    ctx._eventStream.pushEvent({ type: 'session.moved', get data() { throw new Error('boom') } })
+    await flushMicrotasks()
+    expect(await cwdOfCall(ctx, mockExec)).toBe('/dir-a')
+
+    ctx._eventStream.pushEvent(moved('s1', '/dir-b'))
+    await flushMicrotasks()
+    expect(await cwdOfCall(ctx, mockExec)).toBe('/dir-b')
+    await cleanup()
+  })
+
+  it('Injection follows a moved session', async () => {
+    const dirA = mkdtempSync(join(tmpdir(), 'opencode-openspec-v2-bare-'))
+    const dirB = createTempProjectDir()
+    const exec = createMockExec((argv) => (argv[0] === 'list'
+      ? { stdout: JSON.stringify({ changes: [{ name: 'moved-feature', completedTasks: 0, totalTasks: 1, status: 'in-progress' }] }) }
+      : { stdout: '{}' }))
+    const ctx = createFakeCtx({ directory: dirA })
+    const cleanup = await plugin.setup(ctx, { exec })
+
+    ctx._eventStream.pushEvent(created('s1', dirA))
+    await flushMicrotasks()
+    ctx._eventStream.pushEvent(moved('s1', dirB))
+    await flushMicrotasks()
+    await flushMicrotasks()
+
+    const event = { sessionID: 's1', system: [] }
+    ctx._getContextHook()(event)
+    expect(event.system.map((p) => p.text).join('\n')).toContain('moved-feature')
+    await cleanup()
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  })
+
+  it('Pending refresh does not block a later move', async () => {
+    const dirB = createTempProjectDir()
+    const mockExec = createMockExec({ stdout: 'ok', stderr: '', exitCode: 0 })
+    let release
+    const gate = new Promise((resolve) => { release = resolve })
+    const exec = async (argv, opts) => {
+      if (opts?.cwd === dirB && argv[0] === 'list') await gate
+      return mockExec(argv, opts)
+    }
+    exec.records = mockExec.records
+    const ctx = createFakeCtx({ directory: '/default-dir' })
+    const cleanup = await plugin.setup(ctx, { exec })
+
+    ctx._eventStream.pushEvent(created('s1', '/dir-a'))
+    ctx._eventStream.pushEvent(moved('s1', dirB))
+    ctx._eventStream.pushEvent(moved('s1', '/dir-c'))
+    await flushMicrotasks()
+    expect(await cwdOfCall(ctx, mockExec)).toBe('/dir-c')
+
+    release()
+    await flushMicrotasks()
+    await cleanup()
+    rmSync(dirB, { recursive: true, force: true })
+  })
+})
