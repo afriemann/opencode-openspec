@@ -1,9 +1,10 @@
 // spec: openspec/specs/artifact-writing/spec.md
 // Scenarios: Proposal rendered, Delta spec rendered, Requirement without SHALL or MUST rejected,
-// Short purpose rejected, Design rendered, Tasks numbered, Tick tasks, Already done is a no-op,
-// Unknown number rejects the call, Untick
+// Short purpose rejected, Design rendered, Non-goals missing, Explicit none accepted, Bare none rejected,
+// Empty goals rejected, Design over the word cap rejected, Design at the word cap written,
+// Tasks numbered, Tick tasks, Already done is a no-op, Unknown number rejects the call, Untick
 
-import { renderProposal, renderSpec, renderDesign, renderTasks, toggleTasks } from '../src/lib/render.js'
+import { renderProposal, renderSpec, renderDesign, renderTasks, toggleTasks, DESIGN_WORD_CAP } from '../src/lib/render.js'
 
 const REQ = { name: 'Thing works', text: 'The system SHALL work.', scenarios: [{ name: 'It works', when: 'used', then: 'it works' }] }
 
@@ -129,6 +130,63 @@ describe('renderDesign', () => {
   it('requires a context and a decision title', () => {
     expect(renderDesign({ decisions: [] }).error).toContain('context')
     expect(renderDesign({ context: 'c', decisions: [{ title: '', rationale: 'r' }] }).error).toContain('decisions[0].title')
+  })
+})
+
+describe('renderDesign goals, non-goals and word cap', () => {
+  const countWords = (text) => text.split(/\s+/).filter(Boolean).length
+  const words = (n) => Array.from({ length: n }, () => 'w').join(' ')
+  const design = (context, extra = {}) => renderDesign({ context, goals: ['G'], nonGoals: ['N'], ...extra })
+  // Words in the rendered file other than the context, so the context length sets the total exactly.
+  const baseline = countWords(design('w').content) - 1
+
+  it.each([
+    ['Non-goals missing', { goals: ['G'] }, 'nonGoals'],
+    ['Non-goals missing', { goals: ['G'], nonGoals: null }, 'nonGoals'],
+    ['Empty goals rejected', { nonGoals: ['N'] }, 'goals'],
+    ['Empty goals rejected', { goals: null, nonGoals: ['N'] }, 'goals'],
+    ['Empty goals rejected', { goals: [], nonGoals: ['N'] }, 'goals'],
+    ['Empty goals rejected', { goals: '   ', nonGoals: ['N'] }, 'goals'],
+    ['Empty goals rejected', { goals: [' '], nonGoals: ['N'] }, 'goals[0]'],
+    ['Empty goals rejected', { goals: [1], nonGoals: ['N'] }, 'goals[0]'],
+    ['Empty goals rejected', { goals: [null], nonGoals: ['N'] }, 'goals[0]'],
+    ['Empty goals rejected', { goals: 5, nonGoals: ['N'] }, 'goals'],
+    ['Empty goals rejected', { goals: ['G'], nonGoals: [] }, 'nonGoals'],
+    ['Empty goals rejected', { goals: ['G'], nonGoals: '' }, 'nonGoals'],
+    ['Bare none rejected', { goals: ['G'], nonGoals: 'none' }, 'nonGoals'],
+    ['Bare none rejected', { goals: ['G'], nonGoals: 'none: ' }, 'nonGoals'],
+    ['Bare none rejected', { goals: ['G'], nonGoals: 'none:   ' }, 'nonGoals'],
+    ['Bare none rejected', { goals: ['G'], nonGoals: 'None: x' }, 'nonGoals'],
+    ['Bare none rejected', { goals: ['G'], nonGoals: 'none:x' }, 'nonGoals'],
+  ])('%s', (_title, extra, field) => {
+    const result = renderDesign({ context: 'c', decisions: [], ...extra })
+    expect(result).toMatchObject({ reason: 'invalid-input' })
+    expect(result.error).toContain(field)
+  })
+
+  it.each([
+    ['none: pure refactor', '- none: pure refactor'],
+    ['none:  reason', '- none:  reason'],
+  ])('Explicit none accepted (%p)', (value, bullet) => {
+    expect(renderDesign({ context: 'c', goals: value, nonGoals: ['N'] }).content)
+      .toContain(`**Goals:**\n${bullet}\n`)
+  })
+
+  it('Design over the word cap rejected', () => {
+    const result = design(words(900 - baseline))
+    expect(result.content).toBeUndefined()
+    expect(result).toMatchObject({ reason: 'invalid-input' })
+    expect(result.error).toBe(`design.md is 900 words; cap is ${DESIGN_WORD_CAP}`)
+  })
+
+  it('Design at the word cap written', () => {
+    const { content } = design(words(DESIGN_WORD_CAP - baseline))
+    expect(countWords(content)).toBe(DESIGN_WORD_CAP)
+  })
+
+  it('counts NBSP and unicode spaces as word separators', () => {
+    const base = countWords(design('x').content)
+    expect(countWords(design('a\u00a0b\u2003c\u3000d').content) - base).toBe(3)
   })
 })
 

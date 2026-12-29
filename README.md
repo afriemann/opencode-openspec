@@ -161,7 +161,7 @@ Write the artifact to `outputPath`; for `specs` it is the `specs/` directory (wr
 | --- | --- | --- |
 | `openspec_write_proposal` | `why`, `changes[]`, `newCapabilities[{name, description}]`, `modifiedCapabilities[]`, `impact`, optional `productIntent`, `skipSpecs` | `proposal.md` (and `skip_specs: true` in `.openspec.yaml` with `skipSpecs`) |
 | `openspec_write_spec` | `capability`, optional `purpose` (new capability, 50+ characters), `added[]`, `modified[]` (`{name, text, scenarios[{name, when, then}]}`), `removed[{name, reason}]`, `renamed[{from, to}]` | `specs/<capability>/spec.md` |
-| `openspec_write_design` | `context`, `goals[]`, `nonGoals[]`, `decisions[{title, rationale, alternatives}]`, `risks[]` | `design.md` |
+| `openspec_write_design` | `context`, `goals`, `nonGoals` (each a non-empty list or one `none: <reason>` string), `decisions[{title, rationale, alternatives}]`, `risks[]` | `design.md` (rejected above 800 words) |
 | `openspec_write_tasks` | `groups[{title, tasks[]}]` (numbered by the tool) | `tasks.md` |
 | `openspec_complete_tasks` | `tasks[]` (numbers such as `"1.1"`), `done` (default `true`) | ticks or unticks checkboxes in `tasks.md` |
 

@@ -36,7 +36,7 @@ const hasCli = spawnSync('openspec', ['--version']).status === 0
     await call('openspec_write_proposal', {
       why: 'Because.', changes: ['Add the thing'], newCapabilities: [{ name: 'thing', description: 'the thing' }], impact: 'src/',
     })
-    await call('openspec_write_design', { context: 'Ctx.', goals: ['G'], decisions: [{ title: 'D', rationale: 'R', alternatives: 'A' }], risks: ['R'] })
+    await call('openspec_write_design', { context: 'Ctx.', goals: ['G'], nonGoals: ['N'], decisions: [{ title: 'D', rationale: 'R', alternatives: 'A' }], risks: ['R'] })
     await call('openspec_write_spec', {
       capability: 'thing', purpose: 'Describes what the thing does so that agents can rely on it.',
       added: [{ name: 'Thing works', text: 'The thing SHALL work.', scenarios: [scenario] }],

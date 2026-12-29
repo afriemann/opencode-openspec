@@ -7,6 +7,7 @@ const CAPABILITY = /^[a-z0-9]+(-[a-z0-9]+)*$/
 const NORMATIVE = /\b(?:SHALL|MUST)\b/
 const TASK_LINE = /^(\s*- \[)([ xX])(\] )(\d+(?:\.\d+)*)\b/
 const MIN_PURPOSE_CHARS = 50
+export const DESIGN_WORD_CAP = 800
 
 class InputError extends Error {}
 
@@ -33,6 +34,20 @@ function list(value, field, { min = 0 } = {}) {
 }
 
 const bullets = (items, field) => list(items, field).map((item, i) => `- ${required(item, `${field}[${i}]`)}`).join('\n')
+
+/**
+ * Goals and non-goals: a non-empty list of items, or one `none: <reason>` string
+ * that renders as a single bullet for a section with nothing to list.
+ */
+function scopeBullets(value, field) {
+  if (value == null) fail(`${field} is required`)
+  if (typeof value === 'string') {
+    const text = required(value, field)
+    if (!/^none: +\S/.test(text)) fail(`${field} must be a non-empty list or a "none: <reason>" string`)
+    return `- ${text}`
+  }
+  return bullets(list(value, field, { min: 1 }), field)
+}
 
 /** WHEN/THEN lines: the first condition keyword, then AND for each further one. */
 function steps(keyword, value, field) {
@@ -128,11 +143,14 @@ export function renderDesign(input) {
     const sections = [
       '# Design',
       `## Context\n\n${required(input.context, 'context', { text: true })}`,
-      `## Goals / Non-Goals\n\n**Goals:**\n${bullets(input.goals, 'goals')}\n\n**Non-Goals:**\n${bullets(input.nonGoals, 'nonGoals')}`,
+      `## Goals / Non-Goals\n\n**Goals:**\n${scopeBullets(input.goals, 'goals')}\n\n**Non-Goals:**\n${scopeBullets(input.nonGoals, 'nonGoals')}`,
       `## Decisions\n\n${decisions.join('\n\n')}`,
       `## Risks / Trade-offs\n\n${bullets(input.risks, 'risks')}`,
     ]
-    return { content: `${sections.join('\n\n').replace(/\n+$/, '')}\n` }
+    const content = `${sections.join('\n\n').replace(/\n+$/, '')}\n`
+    const words = content.split(/\s+/).filter(Boolean).length
+    if (words > DESIGN_WORD_CAP) fail(`design.md is ${words} words; cap is ${DESIGN_WORD_CAP}`)
+    return { content }
   })
 }
 

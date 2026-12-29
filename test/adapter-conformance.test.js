@@ -89,7 +89,7 @@ describe('adapter conformance — CLI invocation', () => {
       if (argv[0] === 'validate') return { stdout: JSON.stringify({ items: [{ valid: true, issues: [] }] }), exitCode: 0 }
       return { stdout: '{"changes":[]}', exitCode: 0 }
     }
-    const args = { change: 'my-change', context: 'Ctx.', decisions: [{ title: 'D', rationale: 'R' }] }
+    const args = { change: 'my-change', context: 'Ctx.', goals: ['G'], nonGoals: ['N'], decisions: [{ title: 'D', rationale: 'R' }] }
     const io = () => ({ writeFile: jest.fn(async () => {}), pathExists: jest.fn(async () => false) })
 
     const v1Io = io()

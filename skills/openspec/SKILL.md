@@ -44,11 +44,12 @@ If `openspec/specs/<domain>/` is absent, do not create the delta change yet:
 4. Write it with the matching tool, never by filling `template` into a hand-written file. The tool owns the markup; supply content as structured fields (all take `change`, `overwrite`, `workdir`):
    - `openspec_write_proposal`: `why`, `changes[]`, `impact`, `newCapabilities[{name, description}]`, `modifiedCapabilities[{name, description}]`, optional `productIntent`, `skipSpecs`.
    - `openspec_write_spec` (one call per capability): `capability`, `purpose`, `added[]`, `modified[]` (each `{name, text, scenarios: [{name, when, then}]}`; `when`/`then` take a string or a list), `removed[{name, reason}]`, `renamed[{from, to}]`.
-   - `openspec_write_design`: `context`, `goals[]`, `nonGoals[]`, `decisions[{title, rationale, alternatives}]`, `risks[]`.
+   - `openspec_write_design`: `context`, `goals`, `nonGoals`, `decisions[{title, rationale, alternatives}]`, `risks[]`. `goals` and `nonGoals` are required: each is a non-empty list, or one `none: <reason>` string (e.g. `none: pure refactor`). The rendered file is capped at 800 words.
    - `openspec_write_tasks`: `groups[{title, tasks[]}]`; the tool numbers them `1.1`, `1.2`, `2.1`.
 5. Each write returns `{ path, validation }`. The artifact is written even when `validation` fails; partial artifacts are normal mid-planning, so read `validation.issues` and fix with `overwrite: true`. Overwrite replaces the whole file: read the existing file first and pass its full contents plus your change (for specs: all existing requirements plus the edit), or the omitted content is lost. Refusals and errors write nothing:
    - an existing file is refused with `reason: "exists"` unless `overwrite: true`
    - `invalid-input` names the offending field. Names, titles, list items and scenario `when`/`then` parts must be single lines; free text (`why`, `impact`, `productIntent`, `purpose`, requirement `text`, removal `reason`, `context`, `rationale`, `alternatives`) may span lines, but no line may start with `#` or consist only of `=` characters or of two or more `-` characters (setext heading underlines)
+   - `invalid-input` also covers a `design.md` over 800 words (the message gives the count and the cap) and missing, empty or bare `none` `goals`/`nonGoals`
    - `too-large`: `tasks.md` or `.openspec.yaml` over 1 MiB
    - `outside-change`: the change directory is a symlink out of the changes directory, or the changes directory resolves outside the planning root
    - `write-failed`: the filesystem write failed

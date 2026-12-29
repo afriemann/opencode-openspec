@@ -41,7 +41,7 @@ function makeCaps(runtime, { overrides, exists = false, files = {}, ...extra } =
   return { exec, caps }
 }
 
-const DESIGN = { change: 'c', context: 'Ctx.', decisions: [{ title: 'D', rationale: 'R' }] }
+const DESIGN = { change: 'c', context: 'Ctx.', goals: ['G'], nonGoals: ['N'], decisions: [{ title: 'D', rationale: 'R' }] }
 const write = async (kind, args, caps) => JSON.parse(await executeWriteArtifact(kind, args, resolveCtx, caps))
 
 describe.each(['v1', 'v2'])('executeWriteArtifact (%s)', (runtime) => {
@@ -81,6 +81,20 @@ describe.each(['v1', 'v2'])('executeWriteArtifact (%s)', (runtime) => {
     const { exec, caps } = makeCaps(runtime)
     expect(await write('design', { change: 'c', decisions: [] }, caps)).toMatchObject({ reason: 'invalid-input', exitCode: null })
     expect(exec.calls).toEqual([])
+  })
+
+  it('Non-goals missing', async () => {
+    const { caps } = makeCaps(runtime)
+    const { nonGoals, ...withoutNonGoals } = DESIGN
+    expect(await write('design', withoutNonGoals, caps)).toMatchObject({ reason: 'invalid-input', error: expect.stringContaining('nonGoals') })
+    expect(caps.writeFile).not.toHaveBeenCalled()
+  })
+
+  it('Design over the word cap rejected', async () => {
+    const { caps } = makeCaps(runtime)
+    const context = Array.from({ length: 900 }, () => 'w').join(' ')
+    expect(await write('design', { ...DESIGN, context }, caps)).toMatchObject({ reason: 'invalid-input', error: expect.stringMatching(/^design\.md is \d+ words; cap is 800$/) })
+    expect(caps.writeFile).not.toHaveBeenCalled()
   })
 
   it.each(['../x', 'a/b', '/etc/passwd'])('rejects capability %p', async (capability) => {

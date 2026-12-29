@@ -4,7 +4,7 @@
 
 import { parseCommand, classifyCommand, isDestructive } from './lib/helpers.js'
 import { createPermissionIntent, permissionUnavailable } from './lib/permissions.js'
-import { renderProposal, renderSpec, renderDesign, renderTasks, toggleTasks } from './lib/render.js'
+import { renderProposal, renderSpec, renderDesign, renderTasks, toggleTasks, DESIGN_WORD_CAP } from './lib/render.js'
 
 export { isDestructive }
 
@@ -819,13 +819,13 @@ export const TOOL_SCHEMAS = {
   }, ['capability']),
   openspec_write_design: writeSchema({
     context: str('Current state and constraints that shape the approach'),
-    goals: strings('Goals'),
-    nonGoals: strings('Non-goals'),
+    goals: lines('Goals: a non-empty list, or one "none: <reason>" string'),
+    nonGoals: lines('Non-goals: a non-empty list, or one "none: <reason>" string'),
     decisions: list('Key decisions', obj({
       title: str('Decision title'), rationale: str('Why this was chosen'), alternatives: str('Alternatives considered and why rejected'),
     }, ['title', 'rationale'])),
     risks: strings('Risks and trade-offs'),
-  }, ['context']),
+  }, ['context', 'goals', 'nonGoals']),
   openspec_write_tasks: writeSchema({
     groups: list('Task groups; groups and tasks are numbered by the tool (1.1, 1.2, 2.1, ...)', obj({
       title: str('Group title'), tasks: strings('Task descriptions', 1),
@@ -885,7 +885,10 @@ export const TOOL_DESCRIPTIONS = {
     '(added, modified, removed, renamed) with WHEN/THEN scenarios. Requirement text must contain SHALL or MUST; ' +
     'a modified requirement needs its full text and every scenario. ' + WRITE_COMMON,
   openspec_write_design:
-    'Write design.md of a spec-driven change from structured input (context, goals, non-goals, decisions, risks). ' + WRITE_COMMON,
+    'Write design.md of a spec-driven change from structured input (context, goals, nonGoals, decisions, risks). ' +
+    'goals and nonGoals are required: each is a non-empty list, or one "none: <reason>" string. The rendered file is capped at ' +
+    `${DESIGN_WORD_CAP} words (whitespace-separated tokens); a longer design is rejected with invalid-input and nothing is written. ` +
+    WRITE_COMMON,
   openspec_write_tasks:
     'Write tasks.md of a spec-driven change from task groups; the tool numbers groups and tasks (1.1, 1.2, 2.1, ...) ' +
     'and renders unchecked checkboxes. ' + WRITE_COMMON,
